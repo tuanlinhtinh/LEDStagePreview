@@ -1,0 +1,155 @@
+# LED Stage Preview
+
+Preview LED content on a 3D stage in the browser. Load a GLB stage, put images or videos on two LED feeds (**Main** and **Live**), add truss, moving-head beams, lasers, volumetric fog and a cheering crowd, then save everything as one `.LED` file that anyone can open.
+
+Built on Three.js r170 (WebGL2), bundled locally: no CDN is needed at runtime.
+
+## Deploy
+
+The site is static. Upload the **contents of this folder** to any static host:
+
+- Netlify, Vercel or Cloudflare Pages (drag the folder in, or point them at it; no build command needed)
+- GitHub Pages
+- S3 / R2 / any bucket with static website hosting
+- nginx, Apache, IIS
+
+It must be served over `http://` or `https://`. Opening `index.html` straight from disk (`file://`) won't work, because browsers block ES modules there.
+
+Test locally:
+
+```bash
+npx serve .            # or: python3 -m http.server 8080
+```
+
+Files that must be uploaded:
+
+```
+index.html
+assets/app.js                     the app (Three.js + code, minified)
+assets/draco/draco_wasm_wrapper.js   Draco decoder, for compressed GLB files
+assets/draco/draco_decoder.wasm
+```
+
+`src/`, `scripts/` and `package.json` are only needed to rebuild. They are harmless if uploaded.
+
+Most hosts already serve `.wasm` as `application/wasm`. If yours doesn't, add that MIME type, or compressed (Draco) GLBs won't load.
+
+## Share a scene by link
+
+Upload a `.led` file next to the site and link to it:
+
+```
+https://your-site.example/?scene=shows/tour-2026.led
+```
+
+The page downloads the scene with a progress bar and opens it. If the `.led` file is on another domain, that server must allow CORS.
+
+## Using it
+
+**Stage.** Drop a `.glb` anywhere, or use *Load GLB*. The model is centred, set on the floor, and faced toward the audience (+Z). Use *Rotate 90°*, *Scale* or *cm → m* if it comes in wrong. The truss, lights, lasers and crowd resize to fit.
+
+**LED Main and LED Live.** Every mesh has a role: *LED Main*, *LED Live*, *Stage* (uses the stage material) or *Original* (keeps its own GLB material). Change it in *Stage → Objects*, or click a mesh in the 3D view. A mesh needs UVs to be an LED. When you load a GLB, roles are guessed from mesh and material names:
+
+| Name contains | Role |
+| --- | --- |
+| `LED`, `screen`, `display`, `video`, `monitor` | LED Main |
+| any of the above plus `live`, `IMAG`, `cam` or `side`, or `live` alone | LED Live |
+| anything else | Stage |
+
+Each channel plays its own clip through each mesh's own UVs, so a single pixel-mapped canvas across several meshes works as expected. UVs follow the glTF convention (0,0 is the top-left of the image). Use the *UV test card* clip to check orientation.
+
+**Media.** Pick *Main* or *Live* in the dock, then *Add* (or drop files: left half of the window for Main, right half for Live). Click a clip to crossfade to it. Video has play / pause, sound and a seek bar per channel. Browsers play H.264 MP4 and VP9 / AV1 WebM. ProRes, HAP and DXV must be converted first.
+
+**Truss.** Goal post, double, grid or towers, with width, height, depth, position and finish.
+
+**Fixture arrays.** In *Rig → Fixture arrays*, add as many beam or laser arrays as you need. Each array has its own:
+
+- **Layout:** line, arc (with bend), circle, grid (rows and row gap) or column, plus fixture count and length / diameter / height
+- **Transform:** position and rotation, by slider, by typing exact values, or with the gizmo in the 3D view
+- **Look:** preset, color mode (solid, two colors, rainbow, RGB cycle, match Main LED), two colors, speed, intensity and time offset
+- **Beam angle** (beams) or **beams per emitter** and **spread** (lasers)
+- **Mirror left and right** for symmetric movement, and **stands** down to the floor
+
+Beam presets: static, sweep, fan, circle, wave, cross, ballyhoo, audience, chase, flicker, strobe. Laser presets: fan, scan, tunnel, wave, cross, sky, flicker. A master dimmer and master speed act on every array.
+
+*Attach to* snaps an array to the front or back truss, stage floor, stage edge (on stands), above the Main LED, a truss tower, or over the audience. An attached array follows when the truss or stage changes, and anything you move afterwards is kept as an offset. Choose *Nothing (free)* to detach it.
+
+Select an array in the list or click it in the view. The gizmo works like Blender's: **G** move, **R** rotate, **S** scale (scale changes the array's length, and its row gap for grids). **Shift+D** duplicates, **Delete** removes (**Ctrl+Z** brings it back), **Esc** deselects. *Flip upside down* turns a hung array into floor up-lights.
+
+**Look.** Volumetric fog (raymarched at half resolution, lit by the screens), crowd up to 8,000 low-poly people with light sticks, bloom, exposure, and auto resolution scaling.
+
+### Keyboard
+
+| Key | Action |
+| --- | --- |
+| 1–6 | Front, Wide, Side, Top, Crowd, On stage views |
+| G / R / S | Move, rotate or scale the selected fixture array |
+| Shift + D | Duplicate the selected array |
+| Delete | Delete the selected array (Ctrl/Cmd + Z restores it) |
+| Esc | Deselect / close dialogs |
+| M / L | Show Main or Live clips in the dock |
+| Space | Play / pause the selected channel's video |
+| Ctrl/Cmd + S | Save the scene as `.led` |
+| Ctrl/Cmd + O | Open a `.led` scene |
+| H | Hide / show the interface |
+| F | Fullscreen |
+| ? | Guide |
+
+## The .LED file format
+
+A `.led` file is a standard ZIP archive (entries stored uncompressed, UTF-8 names), so any unzip tool can open it:
+
+```
+scene.json                       settings, roles, clip lists, camera
+stage.glb                        the stage model, byte-for-byte (absent for the demo stage)
+media/main-05-opener.mp4         clips for the Main channel
+media/live-04-camera-feed.mp4    clips for the Live channel
+```
+
+`scene.json`:
+
+```jsonc
+{
+  "format": "led-scene", "version": 2, "app": "LED Stage Preview", "saved": "2026-12-04T06:00:00.000Z",
+  "settings": {
+    "stage": {}, "led": {}, "truss": {}, "fog": {}, "crowd": {}, "view": {}, "rig": { "dimmer": 1, "speed": 1 },
+    "groups": [
+      { "id": "g1a2b3c", "type": "beam", "name": "Front truss beams", "on": true,
+        "layout": "line", "count": 12, "rows": 2, "rowGap": 2, "size": 20.2, "bend": 40,
+        "pos": [0, 10.38, -1], "rot": [0, 0, 0], "anchor": "truss-front", "anchorAt": [0, 10.38, -1],
+        "preset": "sweep", "cmode": "solid", "color": "#a9c8ff", "color2": "#ff5fa2",
+        "speed": 1, "intensity": 1, "phase": 0, "angle": 4, "beams": 10, "spread": 50, "mirror": false, "stands": false }
+    ]
+  },
+  "camera": { "pos": [0, 5.4, 31], "target": [0, 4.2, -4.5] },
+  "stage": {
+    "kind": "glb", "name": "my_stage", "file": "stage.glb",
+    "userScale": 1, "rotY": 0, "rootScale": 1,
+    "roles": [{ "i": 0, "name": "Deck", "role": "stage" }, { "i": 1, "name": "LED_Wall", "role": "main" }]
+  },
+  "channels": {
+    "main": { "muted": true, "onAir": 4, "items": [{ "builtin": "aurora", "name": "Aurora" }, { "name": "opener.mp4", "kind": "video", "file": "media/main-05-opener.mp4", "mime": "video/mp4", "time": 12.4 }] },
+    "live": { "muted": true, "onAir": 0, "items": [{ "builtin": "livecam", "name": "Live cam" }] }
+  }
+}
+```
+
+Positions are in metres and rotations in degrees (XYZ order). The audience faces the stage from +Z. Version 1 files, saved before fixture arrays existed, still open: their single beam and laser setups become two arrays.
+
+Opening a scene reads only the parts it needs (the file is sliced, not loaded whole), so even large scenes open quickly. ZIPs that were re-compressed with deflate also open in browsers that support `DecompressionStream`. The limit is 4 GB per scene file.
+
+When the app runs inside the Claude artifact viewer, that viewer only allows `.zip` downloads, so scenes save there as `.zip`. The content is identical: rename it to `.led`, or open the `.zip` directly.
+
+## Build from source
+
+```bash
+npm install
+npm run build    # writes assets/app.js and copies the Draco decoder
+npm run dev      # rebuilds on change, with a source map
+```
+
+All app code is in `src/main.js`. Page markup and styles are in `index.html`.
+
+## Browser support
+
+Recent Chrome, Edge, Firefox and Safari with WebGL2 and hardware acceleration. On weaker GPUs, set *Look → Resolution* to *Fast* and *Fog → Quality* to *Low*, or lower the crowd count.
