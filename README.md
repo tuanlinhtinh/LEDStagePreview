@@ -1,6 +1,6 @@
 # LED Stage Preview
 
-Preview LED content on a 3D stage in the browser. Load a GLB stage, put images or videos on two LED feeds (**Main** and **Live**), add truss, moving-head beams, lasers, volumetric fog and a cheering crowd, then save everything as one `.LED` file that anyone can open.
+Preview LED content on a 3D stage in the browser. Load a GLB stage, put images or videos on two LED feeds (**Main** and **Live**), add truss, beam and laser arrays, pyro (flame, smoke, sparks, confetti), glowing light meshes, glass, volumetric fog and a cheering crowd, then save everything as one `.LED` file that anyone can open.
 
 Built on Three.js r170 (WebGL2), bundled locally: no CDN is needed at runtime.
 
@@ -62,21 +62,28 @@ Each channel plays its own clip through each mesh's own UVs, so a single pixel-m
 
 **Truss.** Goal post, double, grid or towers, with width, height, depth, position and finish.
 
-**Fixture arrays.** In *Rig → Fixture arrays*, add as many beam or laser arrays as you need. Each array has its own:
+**Fixtures.** In *Rig → Fixtures*, add as many of these as you need:
 
-- **Layout:** line, arc (with bend), circle, grid (rows and row gap) or column, plus fixture count and length / diameter / height
-- **Transform:** position and rotation, by slider, by typing exact values, or with the gizmo in the 3D view
-- **Look:** preset, color mode (solid, two colors, rainbow, RGB cycle, match Main LED), two colors, speed, intensity and time offset
-- **Beam angle** (beams) or **beams per emitter** and **spread** (lasers)
-- **Mirror left and right** for symmetric movement, and **stands** down to the floor
+- **Beams** and **Lasers:** moving-head and laser arrays.
+- **Pyro:** flame projectors, CO2-style smoke jets, spark fountains or confetti cannons.
+- **Light mesh:** turns objects of your stage into glowing lights.
 
-Beam presets: static, sweep, fan, circle, wave, cross, ballyhoo, audience, chase, flicker, strobe. Laser presets: fan, scan, tunnel, wave, cross, sky, flicker. A master dimmer and master speed act on every array.
+Beam, laser and pyro arrays each have a **layout** (line, arc with bend, circle, grid with rows and row gap, or column), a count and length / diameter / height, and a **transform** (position and rotation by slider, typed value, or the gizmo in the 3D view). They also have stands down to the floor.
 
-*Attach to* snaps an array to the front or back truss, stage floor, stage edge (on stands), above the Main LED, a truss tower, or over the audience. An attached array follows when the truss or stage changes, and anything you move afterwards is kept as an offset. Choose *Nothing (free)* to detach it.
+- **Beams:** presets static, sweep, fan, circle, wave, cross, ballyhoo, audience, chase, flicker, strobe; beam angle; mirror left and right.
+- **Lasers:** presets fan, scan, tunnel, wave, cross, sky, flicker; beams per emitter and spread; mirror left and right.
+- **Pyro:** effect (flame, smoke, sparks, confetti), firing (together, chase, on the beat, random, continuous, manual only), height, burst length, interval or *fire every N beats*, and color (natural, solid, two colors, rainbow). **Fire now** cues the selected array; **P** or *Fire all pyro* cues every array. Flames and sparks light up the stage and crowd while they burn. Particles run entirely on the GPU, so bursts are cheap.
+- **Light mesh:** pick objects by clicking them in the view (*Pick objects in the view*), or set any object to *Light* in *Stage → Objects*. Presets: static, random flicker, chase (object by object, in list order), sweep and wave (travelling across space along X, Y or Z, so one long mesh can chase too), pulse, strobe, on the beat. Glow and *when off* set how bright it gets and how visible it stays between flashes.
 
-Select an array in the list or click it in the view. The gizmo works like Blender's: **G** move, **R** rotate, **S** scale (scale changes the array's length, and its row gap for grids). **Shift+D** duplicates, **Delete** removes (**Ctrl+Z** brings it back), **Esc** deselects. *Flip upside down* turns a hung array into floor up-lights.
+Every fixture also has color mode, colors, speed, intensity and a time offset, which makes chases ripple from one array to the next. The master dimmer, master speed and **tempo (BPM)** act on every fixture; *on the beat* presets, BPM pyro and the crowd all follow the same tempo.
 
-**Look.** Volumetric fog (raymarched at half resolution, lit by the screens), crowd up to 8,000 low-poly people with light sticks, bloom, exposure, and auto resolution scaling.
+*Attach to* snaps an array to the front or back truss, stage floor, stage edge (on stands), above the Main LED, a truss tower, or over the audience. An attached array follows when the truss or stage changes, and anything you move afterwards is kept as an offset. Choose *Nothing (free)* to detach it. Pyro attached to the truss or over the audience fires downward.
+
+Select a fixture in the list or click it in the view. The gizmo works like Blender's: **G** move, **R** rotate, **S** scale (scale changes the array's length, and its row gap for grids). **Shift+D** duplicates, **Delete** removes (**Ctrl+Z** brings it back), **Esc** deselects. *Flip upside down* turns a hung array into floor up-lights.
+
+**Glass.** Set any mesh to *Glass* in *Stage → Objects*. It refracts what is behind it and reflects the stage; tint, clarity, frost and reflection strength are in *Stage → Glass material*.
+
+**Live reflections** (*Look*, on by default). A small cube camera re-captures the stage a few times a second, so metal, glass and the floor reflect your LED content, beams and light meshes. Turn it off on slow GPUs.
 
 ### Keyboard
 
@@ -86,7 +93,8 @@ Select an array in the list or click it in the view. The gizmo works like Blende
 | G / R / S | Move, rotate or scale the selected fixture array |
 | Shift + D | Duplicate the selected array |
 | Delete | Delete the selected array (Ctrl/Cmd + Z restores it) |
-| Esc | Deselect / close dialogs |
+| P | Fire every pyro array |
+| Esc | Stop picking light objects / deselect / close dialogs |
 | M / L | Show Main or Live clips in the dock |
 | Space | Play / pause the selected channel's video |
 | Ctrl/Cmd + S | Save the scene as `.led` |
@@ -112,13 +120,15 @@ media/live-04-camera-feed.mp4    clips for the Live channel
 {
   "format": "led-scene", "version": 2, "app": "LED Stage Preview", "saved": "2026-12-04T06:00:00.000Z",
   "settings": {
-    "stage": {}, "led": {}, "truss": {}, "fog": {}, "crowd": {}, "view": {}, "rig": { "dimmer": 1, "speed": 1 },
+    "stage": {}, "led": {}, "glass": {}, "truss": {}, "fog": {}, "crowd": { "bpm": 124 }, "view": { "liveEnv": true }, "rig": { "dimmer": 1, "speed": 1 },
     "groups": [
       { "id": "g1a2b3c", "type": "beam", "name": "Front truss beams", "on": true,
         "layout": "line", "count": 12, "rows": 2, "rowGap": 2, "size": 20.2, "bend": 40,
         "pos": [0, 10.38, -1], "rot": [0, 0, 0], "anchor": "truss-front", "anchorAt": [0, 10.38, -1],
         "preset": "sweep", "cmode": "solid", "color": "#a9c8ff", "color2": "#ff5fa2",
-        "speed": 1, "intensity": 1, "phase": 0, "angle": 4, "beams": 10, "spread": 50, "mirror": false, "stands": false }
+        "speed": 1, "intensity": 1, "phase": 0, "angle": 4, "beams": 10, "spread": 50, "mirror": false, "stands": false },
+      { "type": "pyro", "kind": "flame", "preset": "bpm", "beats": 4, "height": 5, "burst": 1, "interval": 4, "...": "same layout and transform fields" },
+      { "type": "light", "preset": "sweep", "axis": "x", "base": 0.35, "members": [{ "i": 7, "name": "Neon_Outline" }], "...": "colors, speed, intensity, phase" }
     ]
   },
   "camera": { "pos": [0, 5.4, 31], "target": [0, 4.2, -4.5] },
@@ -134,7 +144,7 @@ media/live-04-camera-feed.mp4    clips for the Live channel
 }
 ```
 
-Positions are in metres and rotations in degrees (XYZ order). The audience faces the stage from +Z. Version 1 files, saved before fixture arrays existed, still open: their single beam and laser setups become two arrays.
+Positions are in metres and rotations in degrees (XYZ order). Mesh roles are `main`, `live`, `stage`, `glass`, `light` or `keep`; light-mesh membership is stored on the light group by mesh index and name. The audience faces the stage from +Z. Version 1 files, saved before fixture arrays existed, still open: their single beam and laser setups become two arrays.
 
 Opening a scene reads only the parts it needs (the file is sliced, not loaded whole), so even large scenes open quickly. ZIPs that were re-compressed with deflate also open in browsers that support `DecompressionStream`. The limit is 4 GB per scene file.
 

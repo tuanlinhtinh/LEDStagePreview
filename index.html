@@ -196,6 +196,19 @@ kbd{font:500 13px/1 Inter,sans-serif;background:rgba(255,255,255,.08);border:1px
 #showUI{position:fixed;top:14px;right:14px;z-index:9;display:none}
 body.clean #showUI{display:inline-flex}
 /* fixture arrays */
+[hidden]{display:none!important}
+.addrow{margin:0 0 10px}
+.mlist{display:flex;flex-direction:column;gap:2px;max-height:200px;overflow-y:auto;margin:0 -6px;scrollbar-width:thin}
+.mrow{display:grid;grid-template-columns:22px minmax(0,1fr) 32px;align-items:center;gap:6px;padding:2px 4px 2px 8px;border-radius:7px}
+.mrow:hover{background:rgba(255,255,255,.05)}
+.mrow .mnum{font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+.mrow .nm{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot.glass{background:transparent;box-shadow:inset 0 0 0 1.5px #cfe6ff}
+.dot.light{background:#ffd29a;box-shadow:0 0 8px #ffb35a}
+body.picking #view canvas{cursor:crosshair}
+.chips button.on[data-v=glass]{background:#cfe6ff;border-color:#cfe6ff;color:#0b1d2b}
+.chips button.on[data-v=light]{background:#ffd29a;border-color:#ffd29a;color:#2b1806}
+
 .glist{display:flex;flex-direction:column;gap:2px;margin:0 -6px 8px}
 .grow{display:grid;grid-template-columns:10px minmax(0,1fr) auto 32px;align-items:center;gap:8px;padding:3px 4px 3px 8px;border-radius:8px;cursor:pointer;min-height:40px}
 .grow:hover{background:rgba(255,255,255,.05)}
@@ -302,7 +315,7 @@ body.clean #showUI{display:inline-flex}
       <section class="sec">
         <header><h3>Objects</h3><span class="note" id="objCount" style="margin:0"></span></header>
         <div class="objs" id="objList"></div>
-        <p class="note">Set a mesh with UVs to <b style="color:var(--acc);font-weight:600">LED Main</b> or <b style="color:var(--live);font-weight:600">LED Live</b>. Each channel plays its own clips. You can also click a mesh in the 3D view.</p>
+        <p class="note">Set a mesh with UVs to <b style="color:var(--acc);font-weight:600">LED Main</b> or <b style="color:var(--live);font-weight:600">LED Live</b> to play clips, to <b style="color:#cfe6ff;font-weight:600">Glass</b>, or to <b style="color:#ffd29a;font-weight:600">Light</b> to make it glow with a preset. You can also click a mesh in the 3D view.</p>
       </section>
       <section class="sec">
         <header><h3>Stage material</h3></header>
@@ -318,6 +331,14 @@ body.clean #showUI{display:inline-flex}
         <label class="row"><span>Metallic</span><input type="range" data-k="stage.metal" min="0" max="1" step="0.01" data-f="p"><output></output></label>
         <label class="row"><span>Roughness</span><input type="range" data-k="stage.rough" min="0.02" max="1" step="0.01" data-f="p"><output></output></label>
         <label class="row"><span>Reflections</span><input type="range" data-k="stage.reflect" min="0" max="2" step="0.01" data-f="x"><output></output></label>
+      </section>
+      <section class="sec">
+        <header><h3>Glass material</h3></header>
+        <div class="row"><span>Tint</span><span class="colors"><input type="color" data-k="glass.tint" aria-label="Glass tint"></span><span></span></div>
+        <label class="row"><span>Clarity</span><input type="range" data-k="glass.clarity" min="0" max="1" step="0.01" data-f="p"><output></output></label>
+        <label class="row"><span>Frost</span><input type="range" data-k="glass.frost" min="0" max="0.6" step="0.01" data-f="p"><output></output></label>
+        <label class="row"><span>Reflections</span><input type="range" data-k="glass.reflect" min="0" max="3" step="0.01" data-f="x"><output></output></label>
+        <p class="note">Set meshes to Glass in Objects. Glass shows what is behind it and reflects the stage. Turn on Live reflections in Look so the LED screens show up in it.</p>
       </section>
       <section class="sec">
         <header><h3>LED screens</h3></header>
@@ -348,52 +369,87 @@ body.clean #showUI{display:inline-flex}
         </div>
       </section>
       <section class="sec" id="secArrays">
-        <header><h3>Fixture arrays</h3><span class="btns" style="margin:0"><button class="btn sm" id="addBeam">+ Beams</button><button class="btn sm" id="addLaser">+ Lasers</button></span></header>
+        <header><h3>Fixtures</h3></header>
+        <div class="btns addrow"><button class="btn sm" id="addBeam">+ Beams</button><button class="btn sm" id="addLaser">+ Lasers</button><button class="btn sm" id="addPyro">+ Pyro</button><button class="btn sm" id="addLight">+ Light mesh</button></div>
         <div class="glist" id="gList"></div>
-        <div class="sub" style="margin-top:4px">Master, for every array</div>
+        <div class="sub" style="margin-top:4px">Master, for every fixture</div>
         <label class="row"><span>Dimmer</span><input type="range" data-k="rig.dimmer" min="0" max="2" step="0.01" data-f="x"><output></output></label>
         <label class="row"><span>Speed</span><input type="range" data-k="rig.speed" min="0" max="3" step="0.01" data-f="x"><output></output></label>
-        <p class="note">Select an array here or click it in the 3D view, then drag the gizmo. <kbd>G</kbd> move, <kbd>R</kbd> rotate, <kbd>S</kbd> scale, <kbd>Shift</kbd>+<kbd>D</kbd> duplicate.</p>
+        <label class="row"><span>Tempo (BPM)</span><input type="range" data-k="crowd.bpm" min="60" max="180" step="1" data-f="i"><output></output></label>
+        <div class="btns"><button class="btn" id="fireAll">Fire all pyro <kbd>P</kbd></button></div>
+        <p class="note">Select a fixture here or click it in the 3D view. Arrays move with the gizmo: <kbd>G</kbd> move, <kbd>R</kbd> rotate, <kbd>S</kbd> scale, <kbd>Shift</kbd>+<kbd>D</kbd> duplicate.</p>
       </section>
       <section class="sec" id="gEd" hidden>
-        <header class="ghead"><span class="gtitle"><small id="gEdType">Beam array</small><input class="gname" type="text" data-g="name" maxlength="40" aria-label="Array name"></span>
-          <span class="btns" style="margin:0;flex:none"><button class="ib sm" id="gDup" title="Duplicate (Shift+D)" aria-label="Duplicate array"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg></button><button class="ib sm" id="gDel" title="Delete (Del)" aria-label="Delete array"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/></svg></button><button class="ib sm" id="gDone" title="Done (Esc)" aria-label="Close editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></span></header>
-        <div class="field"><span class="lab">Gizmo</span><div class="chips" id="gMode"><button data-v="translate">Move <kbd>G</kbd></button><button data-v="rotate">Rotate <kbd>R</kbd></button><button data-v="scale">Scale <kbd>S</kbd></button></div></div>
-        <div class="row c2"><span>Attach to</span><select data-g="anchor" aria-label="Attach to">
-          <option value="free">Nothing (free)</option><option value="truss-front">Front truss</option><option value="truss-back">Back truss</option><option value="floor">Stage floor</option><option value="edge">Stage edge, on stands</option><option value="led-top">Above the Main LED</option><option value="tower-left">Left truss tower</option><option value="tower-right">Right truss tower</option><option value="audience">Over the audience</option>
-        </select></div>
-        <p class="note" style="margin-top:2px">An attached array follows the truss or stage when they change. Your moves stay as an offset.</p>
-        <div class="sub">Position (m)</div>
+        <header class="ghead"><span class="gtitle"><small id="gEdType">Beam array</small><input class="gname" type="text" data-g="name" maxlength="40" aria-label="Fixture name"></span>
+          <span class="btns" style="margin:0;flex:none"><button class="ib sm" id="gDup" title="Duplicate (Shift+D)" aria-label="Duplicate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg></button><button class="ib sm" id="gDel" title="Delete (Del)" aria-label="Delete"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/></svg></button><button class="ib sm" id="gDone" title="Done (Esc)" aria-label="Close editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></span></header>
+
+        <div data-for="light">
+          <div class="field"><span class="lab">Objects that glow</span><div class="mlist" id="gMembers"></div></div>
+          <div class="btns"><button class="btn" id="gPick">Pick objects in the view</button></div>
+          <p class="note" style="margin-top:2px">Chase and flicker run object by object in this order. Sweep and wave travel across space, so even one long mesh can chase.</p>
+        </div>
+
+        <div data-for="pyro">
+          <div class="field"><span class="lab">Effect</span><div class="chips" data-g="kind"><button data-v="flame">Flame</button><button data-v="smoke">Smoke</button><button data-v="sparks">Sparks</button><button data-v="confetti">Confetti</button></div></div>
+        </div>
+
+        <div data-for="beam laser pyro">
+          <div class="field"><span class="lab">Gizmo</span><div class="chips" id="gMode"><button data-v="translate">Move <kbd>G</kbd></button><button data-v="rotate">Rotate <kbd>R</kbd></button><button data-v="scale">Scale <kbd>S</kbd></button></div></div>
+          <div class="row c2"><span>Attach to</span><select data-g="anchor" aria-label="Attach to">
+            <option value="free">Nothing (free)</option><option value="truss-front">Front truss</option><option value="truss-back">Back truss</option><option value="floor">Stage floor</option><option value="edge">Stage edge, on stands</option><option value="led-top">Above the Main LED</option><option value="tower-left">Left truss tower</option><option value="tower-right">Right truss tower</option><option value="audience">Over the audience</option>
+          </select></div>
+          <p class="note" style="margin-top:2px">An attached array follows the truss or stage when they change. Your moves stay as an offset.</p>
+          <div class="sub">Position (m)</div>
           <div class="row num3"><span>X</span><input type="range" data-g="pos.0" min="-40" max="40" step="0.05" aria-label="Position X"><input type="number" class="num" data-g="pos.0" step="0.1" aria-label="Position X value"></div>
           <div class="row num3"><span>Y</span><input type="range" data-g="pos.1" min="-40" max="40" step="0.05" aria-label="Position Y"><input type="number" class="num" data-g="pos.1" step="0.1" aria-label="Position Y value"></div>
           <div class="row num3"><span>Z</span><input type="range" data-g="pos.2" min="-40" max="40" step="0.05" aria-label="Position Z"><input type="number" class="num" data-g="pos.2" step="0.1" aria-label="Position Z value"></div>
-        <div class="sub">Rotation (°)</div>
+          <div class="sub">Rotation (°)</div>
           <div class="row num3"><span>X</span><input type="range" data-g="rot.0" min="-180" max="180" step="1" aria-label="Rotation X"><input type="number" class="num" data-g="rot.0" step="1" aria-label="Rotation X value"></div>
           <div class="row num3"><span>Y</span><input type="range" data-g="rot.1" min="-180" max="180" step="1" aria-label="Rotation Y"><input type="number" class="num" data-g="rot.1" step="1" aria-label="Rotation Y value"></div>
           <div class="row num3"><span>Z</span><input type="range" data-g="rot.2" min="-180" max="180" step="1" aria-label="Rotation Z"><input type="number" class="num" data-g="rot.2" step="1" aria-label="Rotation Z value"></div>
-        <div class="btns"><button class="btn sm" id="gFlip">Flip upside down</button><button class="btn sm" id="gZero">Level it</button></div>
-        <div class="field" style="margin-top:12px"><span class="lab">Layout</span><div class="chips" data-g="layout"><button data-v="line">Line</button><button data-v="arc">Arc</button><button data-v="circle">Circle</button><button data-v="grid">Grid</button><button data-v="column">Column</button></div></div>
-        <label class="row"><span id="gCountLbl">Fixtures</span><input type="range" data-g="count" min="1" max="48" step="1" data-f="i"><output></output></label>
-        <label class="row"><span id="gSizeLbl">Length</span><input type="range" data-g="size" min="0" max="80" step="0.1" data-f="m"><output></output></label>
-        <label class="row only-arc"><span>Bend</span><input type="range" data-g="bend" min="-180" max="180" step="1" data-f="deg"><output></output></label>
-        <label class="row only-grid"><span>Rows</span><input type="range" data-g="rows" min="1" max="8" step="1" data-f="i"><output></output></label>
-        <label class="row only-grid"><span>Row gap</span><input type="range" data-g="rowGap" min="0.2" max="12" step="0.1" data-f="m"><output></output></label>
-        <div class="field only-beam" style="margin-top:12px"><span class="lab">Preset</span><div class="chips" data-g="preset">
+          <div class="btns"><button class="btn sm" id="gFlip">Flip upside down</button><button class="btn sm" id="gZero">Level it</button></div>
+          <div class="field" style="margin-top:12px"><span class="lab">Layout</span><div class="chips" data-g="layout"><button data-v="line">Line</button><button data-v="arc">Arc</button><button data-v="circle">Circle</button><button data-v="grid">Grid</button><button data-v="column">Column</button></div></div>
+          <label class="row"><span id="gCountLbl">Fixtures</span><input type="range" data-g="count" min="1" max="48" step="1" data-f="i"><output></output></label>
+          <label class="row"><span id="gSizeLbl">Length</span><input type="range" data-g="size" min="0" max="80" step="0.1" data-f="m"><output></output></label>
+          <label class="row" data-lay="arc"><span>Bend</span><input type="range" data-g="bend" min="-180" max="180" step="1" data-f="deg"><output></output></label>
+          <label class="row" data-lay="grid"><span>Rows</span><input type="range" data-g="rows" min="1" max="8" step="1" data-f="i"><output></output></label>
+          <label class="row" data-lay="grid"><span>Row gap</span><input type="range" data-g="rowGap" min="0.2" max="12" step="0.1" data-f="m"><output></output></label>
+        </div>
+
+        <div class="field" data-for="beam" style="margin-top:12px"><span class="lab">Preset</span><div class="chips" data-g="preset">
           <button data-v="static">Static</button><button data-v="sweep">Sweep</button><button data-v="fan">Fan</button><button data-v="circle">Circle</button><button data-v="wave">Wave</button><button data-v="cross">Cross</button><button data-v="bally">Ballyhoo</button><button data-v="audience">Audience</button><button data-v="chase">Chase</button><button data-v="flicker">Flicker</button><button data-v="strobe">Strobe</button>
         </div></div>
-        <div class="field only-laser" style="margin-top:12px"><span class="lab">Preset</span><div class="chips" data-g="preset">
+        <div class="field" data-for="laser" style="margin-top:12px"><span class="lab">Preset</span><div class="chips" data-g="preset">
           <button data-v="fan">Fan</button><button data-v="scan">Scan</button><button data-v="tunnel">Tunnel</button><button data-v="wave">Wave</button><button data-v="cross">Cross</button><button data-v="sky">Sky</button><button data-v="flicker">Flicker</button>
         </div></div>
-        <div class="field"><span class="lab">Color</span><div class="chips" data-g="cmode"><button data-v="solid">Solid</button><button data-v="duo">Two colors</button><button data-v="rainbow">Rainbow</button><button data-v="rgb">RGB cycle</button><button data-v="led">Match Main</button></div></div>
+        <div class="field" data-for="pyro" style="margin-top:12px"><span class="lab">Firing</span><div class="chips" data-g="preset">
+          <button data-v="together">Together</button><button data-v="chase">Chase</button><button data-v="bpm">On the beat</button><button data-v="random">Random</button><button data-v="continuous">Continuous</button><button data-v="manual">Manual only</button>
+        </div></div>
+        <div class="field" data-for="light" style="margin-top:12px"><span class="lab">Preset</span><div class="chips" data-g="preset">
+          <button data-v="static">Static</button><button data-v="flicker">Random flicker</button><button data-v="chase">Chase</button><button data-v="sweep">Sweep</button><button data-v="wave">Wave</button><button data-v="pulse">Pulse</button><button data-v="strobe">Strobe</button><button data-v="bpm">On the beat</button>
+        </div></div>
+        <div class="field" data-for="light" data-lp="sweep wave"><span class="lab">Travel along</span><div class="chips" data-g="axis"><button data-v="x">Width (X)</button><button data-v="y">Height (Y)</button><button data-v="z">Depth (Z)</button></div></div>
+
+        <div data-for="pyro">
+          <div class="btns"><button class="btn pri" id="gFire">Fire now</button></div>
+          <label class="row"><span>Height</span><input type="range" data-g="height" min="0.5" max="15" step="0.1" data-f="m"><output></output></label>
+          <label class="row"><span>Burst</span><input type="range" data-g="burst" min="0.1" max="6" step="0.05" data-f="s"><output></output></label>
+          <label class="row" data-pp="together chase random"><span>Every</span><input type="range" data-g="interval" min="0.5" max="20" step="0.1" data-f="s"><output></output></label>
+          <div class="field" data-pp="bpm"><span class="lab">Fire every</span><div class="chips" data-g="beats"><button data-v="1">1 beat</button><button data-v="2">2 beats</button><button data-v="4">4 beats</button><button data-v="8">8 beats</button><button data-v="16">16 beats</button></div></div>
+        </div>
+
+        <div class="field" data-for="beam laser light"><span class="lab">Color</span><div class="chips" data-g="cmode"><button data-v="solid">Solid</button><button data-v="duo">Two colors</button><button data-v="rainbow">Rainbow</button><button data-v="rgb">RGB cycle</button><button data-v="led">Match Main</button></div></div>
+        <div class="field" data-for="pyro"><span class="lab">Color</span><div class="chips" data-g="cmode"><button data-v="natural">Natural</button><button data-v="solid">Solid</button><button data-v="duo">Two colors</button><button data-v="rainbow">Rainbow</button></div></div>
         <div class="row"><span>Colors</span><span class="colors"><input type="color" data-g="color" aria-label="Color A"><input type="color" data-g="color2" aria-label="Color B"></span><span></span></div>
-        <label class="row"><span>Speed</span><input type="range" data-g="speed" min="0" max="3" step="0.01" data-f="x"><output></output></label>
-        <label class="row"><span>Intensity</span><input type="range" data-g="intensity" min="0" max="3" step="0.01" data-f="x"><output></output></label>
+        <label class="row" data-for="beam laser light"><span>Speed</span><input type="range" data-g="speed" min="0" max="3" step="0.01" data-f="x"><output></output></label>
+        <label class="row"><span id="gIntLbl">Intensity</span><input type="range" data-g="intensity" min="0" max="6" step="0.01" data-f="x"><output></output></label>
+        <label class="row" data-for="light"><span>When off</span><input type="range" data-g="base" min="0" max="2" step="0.01" data-f="p"><output></output></label>
         <label class="row"><span>Time offset</span><input type="range" data-g="phase" min="0" max="4" step="0.05" data-f="s"><output></output></label>
-        <label class="row only-beam"><span>Beam angle</span><input type="range" data-g="angle" min="1" max="20" step="0.5" data-f="deg"><output></output></label>
-        <label class="row only-laser"><span>Beams each</span><input type="range" data-g="beams" min="1" max="32" step="1" data-f="i"><output></output></label>
-        <label class="row only-laser"><span>Spread</span><input type="range" data-g="spread" min="5" max="160" step="1" data-f="deg"><output></output></label>
-        <label class="row tg"><span>Mirror left and right</span><span class="sw"><input type="checkbox" data-g="mirror"><i></i></span></label>
-        <label class="row tg"><span>Stands down to the floor</span><span class="sw"><input type="checkbox" data-g="stands"><i></i></span></label>
+        <label class="row" data-for="beam"><span>Beam angle</span><input type="range" data-g="angle" min="1" max="20" step="0.5" data-f="deg"><output></output></label>
+        <label class="row" data-for="laser"><span>Beams each</span><input type="range" data-g="beams" min="1" max="32" step="1" data-f="i"><output></output></label>
+        <label class="row" data-for="laser"><span>Spread</span><input type="range" data-g="spread" min="5" max="160" step="1" data-f="deg"><output></output></label>
+        <label class="row tg" data-for="beam laser"><span>Mirror left and right</span><span class="sw"><input type="checkbox" data-g="mirror"><i></i></span></label>
+        <label class="row tg" data-for="beam laser pyro"><span>Stands down to the floor</span><span class="sw"><input type="checkbox" data-g="stands"><i></i></span></label>
       </section>
     </div>
 
@@ -429,6 +485,7 @@ body.clean #showUI{display:inline-flex}
         <header><h3>Camera and render</h3></header>
         <label class="row"><span>Bloom</span><input type="range" data-k="view.bloom" min="0" max="2" step="0.01" data-f="x"><output></output></label>
         <label class="row"><span>Exposure</span><input type="range" data-k="view.exposure" min="0.3" max="2.5" step="0.01" data-f="x"><output></output></label>
+        <label class="row tg"><span>Live reflections of the stage in metal and glass</span><span class="sw"><input type="checkbox" data-k="view.liveEnv"><i></i></span></label>
         <label class="row tg"><span>Auto orbit</span><span class="sw"><input type="checkbox" data-k="view.autoRotate"><i></i></span></label>
         <div class="field"><span class="lab">Resolution</span><div class="chips" data-k="view.quality"><button data-v="auto">Auto</button><button data-v="low">Fast</button><button data-v="high">Sharp</button></div></div>
         <div class="btns"><button class="btn" id="btnReset">Reset all settings</button></div>
@@ -466,7 +523,7 @@ body.clean #showUI{display:inline-flex}
   <p class="dz-note">A .glb loads as the stage and a .led opens a saved scene, wherever you drop it.</p>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
-<div id="pick" class="glass" hidden><b id="pickName"></b><div class="chips" id="pickRoles"><button data-v="main">LED Main</button><button data-v="live">LED Live</button><button data-v="stage">Stage</button><button data-v="keep">Original</button></div></div>
+<div id="pick" class="glass" hidden><b id="pickName"></b><div class="chips" id="pickRoles"><button data-v="main">LED Main</button><button data-v="live">LED Live</button><button data-v="stage">Stage</button><button data-v="glass">Glass</button><button data-v="light">Light</button><button data-v="keep">Original</button></div></div>
 <button class="btn" id="showUI">Show interface</button>
 <div id="shot" class="ovl" hidden><div class="card glass">
   <h2>Snapshot</h2>
@@ -481,7 +538,10 @@ body.clean #showUI{display:inline-flex}
     <li><b>Your stage.</b> Drop a .glb anywhere. Meshes named with “LED” or “screen” become LED Main; names that also say “live”, “IMAG”, “cam” or “side” become LED Live. Change any mesh in Stage → Objects, or click it in the view.</li>
     <li><b>Two feeds.</b> Pick Main or Live in the dock, then add images or MP4 / WebM videos. Each channel crossfades between its own clips. Drop files on the left half of the window for Main, the right half for Live.</li>
     <li><b>Scene files.</b> Save writes one .LED file with the model, all clips, rig, look and camera. Anyone can open it here, or link it as <kbd>?scene=show.led</kbd> on your own server.</li>
-    <li><b>Fixture arrays.</b> In Rig, add as many beam or laser arrays as you like. Each has its own layout (line, arc, circle, grid, column), preset, colors, speed and time offset. Select one and drag the gizmo, or type exact positions. Attach an array to the truss, stage edge, towers or LED so it follows them.</li>
+    <li><b>Fixtures.</b> In Rig, add as many beam, laser or pyro arrays as you like, each with its own layout, preset, colors and timing. Select one and drag the gizmo, or type exact positions. Attach an array to the truss, stage edge, towers or LED so it follows them.</li>
+    <li><b>Pyro.</b> Flame, smoke, sparks or confetti, fired together, as a chase, on the beat, at random, continuously or only when you press Fire. <kbd>P</kbd> fires every pyro array.</li>
+    <li><b>Light meshes.</b> Add a Light mesh in Rig and click objects in the view, or set any object to Light in Stage → Objects. It glows with presets like random flicker, chase, sweep or on the beat.</li>
+    <li><b>Glass.</b> Set objects to Glass in Stage → Objects. With Live reflections on, metal and glass reflect your LED content.</li>
     <li><b>Video codecs.</b> Browsers play H.264 MP4 and VP9 / AV1 WebM. ProRes, HAP and DXV files need converting first.</li>
     <li><b>Orientation.</b> The audience faces the stage from +Z. Use Rotate 90° if your model faces another way.</li>
   </ul>
@@ -492,6 +552,7 @@ body.clean #showUI{display:inline-flex}
     <span><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>O</kbd></span><span>Save / open a .LED scene</span>
     <span><kbd>G</kbd> / <kbd>R</kbd> / <kbd>S</kbd></span><span>Move, rotate or scale the selected array</span>
     <span><kbd>Shift</kbd>+<kbd>D</kbd> / <kbd>Del</kbd></span><span>Duplicate or delete the selected array (<kbd>Ctrl</kbd>+<kbd>Z</kbd> restores)</span>
+    <span><kbd>P</kbd></span><span>Fire all pyro</span>
     <span><kbd>H</kbd></span><span>Hide or show the interface</span>
     <span><kbd>F</kbd></span><span>Fullscreen</span>
   </div>

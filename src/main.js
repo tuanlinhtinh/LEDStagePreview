@@ -40,10 +40,11 @@ const DEFAULTS = {
   led: { bright: 1.15, liveBright: 1.1, spill: 1, fade: 0.6, grid: true, pitch: 320, flipX: false, flipY: false },
   truss: { on: true, style: 'goal', width: 22, height: 11, depth: 8, z: 0, finish: 'silver' },
   rig: { dimmer: 1, speed: 1 },
+  glass: { tint: '#dfe9f2', clarity: 0.92, frost: 0.04, reflect: 1.2 },
   groups: null,
   fog: { on: true, density: 0.24, height: 4, noise: 0.65, wind: 0.4, color: '#3a4266', quality: 'med' },
   crowd: { on: true, count: 2600, depth: 24, energy: 0.75, jump: 0.3, bpm: 124, tone: 0.35, sticks: true, smode: 'wave', scolor: '#ff8fa3', sbright: 1.6 },
-  view: { bloom: 0.5, exposure: 1, autoRotate: false, quality: 'auto' }
+  view: { bloom: 0.5, exposure: 1, autoRotate: false, quality: 'auto', liveEnv: true }
 };
 const S = structuredClone(DEFAULTS);
 const mergeInto = (t, s) => {
@@ -439,6 +440,161 @@ void main(){
   gl_FragColor = vec4(sc.rgb * fog.a + fog.rgb, sc.a);
 }`;
 
+/* Light meshes: an unlit emissive material whose pattern runs per object (flicker, chase by order)
+   or across space along one axis (sweep, wave), so a single long mesh can chase too. */
+const LIGHT_VERT = `
+varying vec3 vW; varying vec3 vN;
+void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }`;
+const LIGHT_FRAG = `
+uniform float uT, uBeat, uInt, uBase, uCount, uIdx, uPreset, uCMode, uAxis, uMin, uMax;
+uniform vec3 uColA, uColB, uLed;
+varying vec3 vW; varying vec3 vN;
+${HSV}
+float h1(float n){ return fract(sin(n * 91.345) * 47453.5453); }
+void main(){
+  float ap = uAxis < 0.5 ? vW.x : (uAxis < 1.5 ? vW.y : vW.z);
+  float sp = clamp((ap - uMin) / max(uMax - uMin, 1e-3), 0.0, 1.0);
+  float o = uCount > 1.0 ? uIdx / (uCount - 1.0) : 0.0;
+  int P = int(uPreset + 0.5);
+  float k = 1.0;
+  if (P == 1) k = h1(uIdx * 17.3 + floor(uT * 9.0)) > 0.42 ? 0.75 + 0.25 * h1(uIdx * 3.1 + floor(uT * 31.0)) : 0.06;
+  else if (P == 2) { float d = abs(o - fract(uT * 0.6)); d = min(d, 1.0 - d); k = exp(-d * d * (uCount > 2.0 ? 60.0 : 8.0)); }
+  else if (P == 3) { float d = sp - fract(uT * 0.5); d -= floor(d + 0.5); k = exp(-d * d * 90.0); }
+  else if (P == 4) { k = 0.5 + 0.5 * sin(uT * 3.0 - sp * 12.0); k *= k; }
+  else if (P == 5) k = 0.15 + 0.85 * (0.5 + 0.5 * sin(uT * 2.2 + o * 1.5));
+  else if (P == 6) k = fract(uT * 5.0) < 0.15 ? 1.4 : 0.0;
+  else if (P == 7) k = exp(-fract(uBeat) * 5.0);
+  int C = int(uCMode + 0.5);
+  vec3 c = uColA;
+  if (C == 1) c = mod(uIdx, 2.0) < 0.5 ? uColA : uColB;
+  else if (C == 2) c = hsv(vec3(fract(o * 0.8 + sp * 0.6 + uT * 0.08), 0.9, 1.0));
+  else if (C == 3) { float m = mod(floor(uT * 0.5) + uIdx, 3.0); c = m < 0.5 ? vec3(1.0, 0.12, 0.15) : (m < 1.5 ? vec3(0.12, 1.0, 0.3) : vec3(0.15, 0.35, 1.0)); }
+  else if (C == 4) c = uLed / max(max(uLed.r, max(uLed.g, uLed.b)), 1e-3);
+  float facing = 0.7 + 0.3 * abs(dot(normalize(vN), normalize(cameraPosition - vW)));
+  gl_FragColor = vec4(c * (uBase * 0.06 + k * uInt * facing), 1.0);
+}`;
+
+/* Pyro: stateless GPU particles. Each particle cycles with its own lifetime; it is drawn only when its
+   emitter was firing at the moment it would have been born, so bursts keep living after the cue ends.
+   KIND 0 flame, 1 smoke (CO2 jet), 2 sparks (fountain), 3 confetti. */
+const PYRO_VERT = `
+attribute vec3 aOrigin; attribute vec3 aUp; attribute vec4 aSeed; attribute float aEm;
+uniform float uTime, uPhase, uPreset, uInterval, uBurst, uBeat, uCount, uCueT, uCueChase, uHeight, uInt, uCMode;
+uniform vec3 uColA, uColB, uLight, uAmb;
+varying vec2 vUv; varying vec3 vC; varying float vA; varying vec3 vW;
+${HSV}
+float hh(float n){ return fract(sin(n * 91.345) * 47453.5453); }
+float fire(float e, float t){
+  float tt = t - uPhase, on = 0.0;
+  int P = int(uPreset + 0.5);
+  if (P == 0) on = step(mod(tt, uInterval), uBurst);
+  else if (P == 1) on = step(mod(tt - (uCount > 1.0 ? e / (uCount - 1.0) * uInterval * 0.5 : 0.0), uInterval), uBurst);
+  else if (P == 2) on = step(mod(tt, uBeat), min(uBurst, uBeat * 0.5));
+  else if (P == 3) on = step(0.5, hh(e * 13.1 + floor(tt / uInterval) * 7.7)) * step(mod(tt, uInterval), uBurst);
+  else if (P == 4) on = 1.0;
+  float ct = t - uCueT - uCueChase * e * 0.15;
+  return max(on, step(0.0, ct) * step(ct, uBurst));
+}
+vec3 tint(vec3 nat, float e, float s){
+  int C = int(uCMode + 0.5);
+  if (C == 0) return nat;
+  float l = dot(nat, vec3(0.3, 0.55, 0.15));
+  vec3 c = C == 1 ? uColA : (C == 2 ? (mod(e, 2.0) < 0.5 ? uColA : uColB) : hsv(vec3(fract(s + uTime * 0.05), 0.85, 1.0)));
+  return c * l * 1.25;
+}
+mat3 rotX(float a){ float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
+mat3 rotY(float a){ float c = cos(a), s = sin(a); return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c); }
+void main(){
+  vec3 up = normalize(aUp);
+  vec3 ax = normalize(cross(up, abs(up.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+  vec3 az = cross(up, ax);
+  float ang = aSeed.y * 6.2831853;
+  vec3 lr = ax * cos(ang) + az * sin(ang);
+  vUv = position.xy; vC = vec3(0.0); vA = 0.0; vW = aOrigin;
+  float L, age, f, on;
+  vec4 mv;
+#if KIND == 0
+  L = 0.9 * (0.75 + 0.5 * aSeed.w); age = mod(uTime + aSeed.x * L, L); f = age / L; on = fire(aEm, uTime - age);
+  float H = uHeight * (0.85 + 0.3 * aSeed.z);
+  vec3 p = aOrigin + up * H * (1.0 - (1.0 - f) * (1.0 - f)) + lr * aSeed.z * (0.05 + f * 0.65) + vec3(0.0, f * f * 0.6, 0.0);
+  p += vec3(sin(uTime * 9.0 + aSeed.x * 40.0), 0.0, cos(uTime * 8.0 + aSeed.y * 40.0)) * 0.07 * f;
+  float size = (0.2 + f * 0.85) * (0.6 + uHeight * 0.08);
+  vec3 nat = f < 0.14 ? mix(vec3(1.0, 0.85, 0.5) * 2.2, vec3(1.0, 0.4, 0.07) * 1.5, f / 0.14) : mix(vec3(1.0, 0.4, 0.07) * 1.5, vec3(0.45, 0.06, 0.02) * 0.8, smoothstep(0.14, 0.75, f));
+  vC = tint(nat, aEm, aSeed.x); vA = on * (1.0 - smoothstep(0.5, 1.0, f)) * uInt * 0.38;
+  mv = viewMatrix * vec4(p, 1.0); mv.xy += position.xy * size;
+#elif KIND == 1
+  L = 2.8 * (0.8 + 0.4 * aSeed.w); age = mod(uTime + aSeed.x * L, L); f = age / L; on = fire(aEm, uTime - age);
+  vec3 p = aOrigin + up * uHeight * (1.0 - exp(-age * 2.6)) + lr * (0.08 + sqrt(f) * 1.5) * (0.4 + aSeed.z) + vec3(0.25, 0.3, 0.15) * age;
+  float size = (0.3 + sqrt(f) * 2.0) * (0.7 + uHeight * 0.05);
+  vC = tint(vec3(0.92, 0.94, 0.98), aEm, aSeed.x) * (uAmb * 0.8 + uLight * 0.7 + 0.1);
+  vA = on * smoothstep(0.0, 0.06, f) * pow(1.0 - f, 1.6) * 0.42 * uInt;
+  vW = p;
+  mv = viewMatrix * vec4(p, 1.0); mv.xy += position.xy * size;
+#elif KIND == 2
+  L = 1.6 * (0.7 + 0.6 * aSeed.w); age = mod(uTime + aSeed.x * L, L); f = age / L; on = fire(aEm, uTime - age);
+  vec3 vel0 = up * sqrt(2.0 * 9.81 * max(uHeight, 0.2)) * (0.72 + 0.28 * aSeed.z) + lr * (0.3 + 1.4 * aSeed.x);
+  vec3 grav = vec3(0.0, -9.81, 0.0);
+  vec3 p = aOrigin + vel0 * age + 0.5 * grav * age * age;
+  vec3 vel = vel0 + grav * age;
+  on *= step(0.0, p.y);
+  float flick = 0.55 + 0.45 * hh(floor(age * 40.0) + aSeed.x * 100.0);
+  vC = tint(mix(vec3(1.0, 0.9, 0.65) * 4.0, vec3(1.0, 0.45, 0.1) * 2.0, f), aEm, aSeed.x);
+  vA = on * pow(1.0 - f, 1.3) * flick * uInt;
+  mv = viewMatrix * vec4(p, 1.0);
+  vec3 vv = mat3(viewMatrix) * vel;
+  vec2 dir = length(vv.xy) > 1e-4 ? normalize(vv.xy) : vec2(0.0, 1.0);
+  float len = clamp(length(vv.xy) * 0.03, 0.03, 0.5);
+  mv.xy += dir * position.y * len + vec2(-dir.y, dir.x) * position.x * 0.022;
+#else
+  L = 9.0 * (0.85 + 0.3 * aSeed.w); age = mod(uTime + aSeed.x * L, L); f = age / L; on = fire(aEm, uTime - age);
+  float kd = 1.3, v0m = uHeight * kd * 1.15 * (0.8 + 0.4 * aSeed.z);
+  vec3 v0 = normalize(up + lr * 0.55 * aSeed.x) * v0m;
+  vec3 vt = vec3(sin(aSeed.y * 40.0) * 0.35, -0.8 - 0.3 * aSeed.w, 0.45 + cos(aSeed.z * 30.0) * 0.25);
+  vec3 p = aOrigin + (v0 - vt) / kd * (1.0 - exp(-kd * age)) + vt * age;
+  p += vec3(sin(age * 3.1 + aSeed.x * 20.0), 0.0, cos(age * 2.4 + aSeed.y * 20.0)) * 0.22 * smoothstep(0.6, 2.0, age);
+  float landed = step(p.y, 0.015);
+  p.y = max(p.y, 0.015);
+  mat3 R = rotY(aSeed.x * 6.28 + age * (2.0 + 3.0 * aSeed.y)) * rotX(aSeed.z * 3.0 + age * (3.0 + 4.0 * aSeed.w));
+  vec3 a1 = R * vec3(1.0, 0.0, 0.0), a2 = R * vec3(0.0, 1.0, 0.0);
+  if (landed > 0.5) { float yw = aSeed.x * 6.28; a1 = vec3(cos(yw), 0.0, sin(yw)); a2 = vec3(-sin(yw), 0.0, cos(yw)); }
+  vec3 wp = p + a1 * position.x * 0.05 + a2 * position.y * 0.03;
+  vec3 n = normalize(cross(a1, a2));
+  float idx = floor(aSeed.w * 6.0);
+  vec3 nat = idx < 1.0 ? vec3(1.0, 0.25, 0.4) : (idx < 2.0 ? vec3(1.0, 0.8, 0.15) : (idx < 3.0 ? vec3(0.2, 0.75, 1.0) : (idx < 4.0 ? vec3(0.4, 1.0, 0.45) : (idx < 5.0 ? vec3(0.85, 0.4, 1.0) : vec3(0.95)))));
+  vec3 base = int(uCMode + 0.5) == 0 ? nat : tint(vec3(1.0), floor(aSeed.z * 2.0), aSeed.w);
+  float sh = 0.35 + 0.65 * abs(dot(n, normalize(vec3(0.3, 1.0, 0.5))));
+  float gl = pow(abs(dot(n, normalize(cameraPosition - wp))), 24.0);
+  vC = base * ((uAmb * 0.6 + uLight * 0.9 + 0.18) * sh + gl * 1.5);
+  vA = on;
+  mv = viewMatrix * vec4(wp, 1.0);
+#endif
+  if (on < 0.5) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
+  gl_Position = projectionMatrix * mv;
+}`;
+const PYRO_FRAG = `
+precision highp sampler3D;
+uniform sampler3D uNoise; uniform float uTime; uniform vec3 uWind;
+varying vec2 vUv; varying vec3 vC; varying float vA; varying vec3 vW;
+void main(){
+#if KIND == 3
+  if (vA < 0.5) discard;
+  gl_FragColor = vec4(vC, 1.0);
+#elif KIND == 2
+  float g = exp(-vUv.x * vUv.x * 3.0) * (1.0 - abs(vUv.y));
+  if (g * vA < 0.003) discard;
+  gl_FragColor = vec4(vC * g * vA, 1.0);
+#elif KIND == 0
+  float g = pow(max(1.0 - length(vUv), 0.0), 1.6);
+  if (g * vA < 0.003) discard;
+  gl_FragColor = vec4(vC * g * vA, 1.0);
+#else
+  float n = texture(uNoise, vW * 0.35 + uWind * uTime * 2.0 + vec3(vUv * 0.3, 0.0)).r;
+  float a = smoothstep(1.0, 0.1, length(vUv)) * (0.45 + 0.9 * n) * vA;
+  if (a < 0.003) discard;
+  gl_FragColor = vec4(vC, a);
+#endif
+}`;
+
 /* ================= volumetric fog pass ================= */
 class FogPass extends Pass {
   constructor() {
@@ -492,6 +648,7 @@ composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
 /* ================= environment, lights, base materials ================= */
+let staticEnv = null;
 function buildEnv() {
   const pm = new THREE.PMREMGenerator(renderer), env = new THREE.Scene();
   const mb2 = (c, k = 1, side = THREE.DoubleSide) => new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(k), side });
@@ -501,7 +658,7 @@ function buildEnv() {
   add(new THREE.PlaneGeometry(36, 14), mb2(0x7f88ff, 1.4), [0, 9, -39]);
   add(new THREE.PlaneGeometry(20, 3), mb2(0xffb27a, 1.6), [-39, 6, 0], [0, Math.PI / 2, 0]);
   add(new THREE.PlaneGeometry(20, 3), mb2(0x7ad8ff, 1.6), [39, 6, 0], [0, -Math.PI / 2, 0]);
-  scene.environment = pm.fromScene(env, 0.03).texture;
+  staticEnv = pm.fromScene(env, 0.03).texture; scene.environment = staticEnv;
   env.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
   pm.dispose();
 }
@@ -521,6 +678,32 @@ const floorTex = (() => {
 })();
 const floor = new THREE.Mesh(new THREE.CircleGeometry(240, 64), new THREE.MeshStandardMaterial({ color: 0x141218, roughness: 0.72, metalness: 0, map: floorTex, roughnessMap: floorTex }));
 floor.rotation.x = -Math.PI / 2; scene.add(floor);
+
+/* ---- glass, live reflections, pyro lights ---- */
+// Glass refracts what is behind it (three.js transmission) and reflects the stage. With live reflections on,
+// a small cube camera re-captures the stage (LED screens, beams, light meshes) a few times a second and that
+// capture becomes the environment for metal, glass and the floor.
+const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xdfe9f2, metalness: 0, roughness: 0.04, transmission: 0.92, thickness: 0.08, ior: 1.5, side: THREE.DoubleSide, envMapIntensity: 1.2 });
+const envRT = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType, generateMipmaps: false });
+const envCam = new THREE.CubeCamera(0.3, 400, envRT);
+let envTick = 0;
+function setEnvMode() {
+  const env = S.view.liveEnv ? envRT.texture : staticEnv;
+  scene.environment = env; glassMat.envMap = env; glassMat.needsUpdate = true;
+}
+function captureEnv() {
+  envCam.position.set(0, Math.max(F.deckH + 2.5, 3), F.front + 4);
+  const hidden = [];
+  const hide = o => { if (o && o.visible) { o.visible = false; hidden.push(o); } };
+  hide(crowdMesh);
+  for (const r of meshRecs) if (r.role === 'glass') hide(r.mesh);
+  for (const rt of RT.values()) hide(rt.pmesh);
+  envCam.update(renderer, scene);
+  for (const o of hidden) o.visible = true;
+  envRT.texture.needsPMREMUpdate = true;
+}
+const pyroLights = [0, 1, 2, 3].map(() => { const l = new THREE.PointLight(0xff7a2a, 0, 32, 2); scene.add(l); return l; });
+const pyroGlow = new THREE.Color();
 
 /* ================= LED channels: Main and Live ================= */
 const ledShared = { uBright: { value: 1 }, uGrid: { value: 1 }, uRes: { value: new THREE.Vector2(320, 180) }, uFlip: { value: new THREE.Vector2() } };
@@ -543,7 +726,7 @@ const avgPx = new Uint8Array(4);
 const stageRoot = new THREE.Group(); scene.add(stageRoot);
 let modelPivot = null, modelRoot = null, meshRecs = [], selIdx = -1, userScale = 1;
 const F = { kind: 'demo', name: 'Demo stage', w: 20, front: 0, back: -9, h: 8.8, deckH: 1.2, receivers: [], exclude: [], hasLed: false, ledMain: { c: new V3(0, 5, -7), s: new V3(16, 7, 1) }, ledTop: 9, glbBlob: null };
-const ROLE_LABEL = { main: 'LED Main', live: 'LED Live', stage: 'Stage', keep: 'Original' };
+const ROLE_LABEL = { main: 'LED Main', live: 'LED Live', stage: 'Stage', glass: 'Glass', light: 'Light', keep: 'Original' };
 
 function remapUV(geo, [u0, u1], [vTop, vBot]) {
   const uv = geo.attributes.uv;
@@ -556,13 +739,13 @@ function curvedPlane(w, h, R, segs, ur, vr) {
   g.computeVertexNormals();
   return ur ? remapUV(g, ur, vr) : g;
 }
-const roleMat = role => role === 'main' ? CH.main.mat : role === 'live' ? CH.live.mat : role === 'stage' ? stageMat : null;
+const roleMat = role => role === 'main' ? CH.main.mat : role === 'live' ? CH.live.mat : role === 'stage' ? stageMat : role === 'glass' ? glassMat : null;
 function registerMesh(mesh, name, role) { const rec = { mesh, name, role, orig: mesh.material }; meshRecs.push(rec); applyRole(rec); return rec; }
-function applyRole(rec) { rec.mesh.material = roleMat(rec.role) || rec.orig; }
+function applyRole(rec) { rec.mesh.material = rec.role === 'light' ? (rec.lmat || stageMat) : roleMat(rec.role) || rec.orig; }
 function clearStage() {
   if (modelPivot) {
     stageRoot.remove(modelPivot);
-    const keep = new Set([stageMat, CH.main.mat, CH.live.mat, flashMat]);
+    const keep = new Set([stageMat, glassMat, CH.main.mat, CH.live.mat, flashMat]);
     modelPivot.traverse(o => { if (o.isMesh) o.geometry?.dispose(); });
     for (const r of meshRecs) for (const m of [].concat(r.orig)) if (m && !keep.has(m)) { for (const k in m) if (m[k] && m[k].isTexture) m[k].dispose(); m.dispose(); }
   }
@@ -772,11 +955,12 @@ function makeSpots(n) {
 }
 const vivid = (src, out) => { const m = Math.max(src.r, src.g, src.b); return m < 1e-4 ? out.setRGB(1, 1, 1) : out.setRGB(src.r / m, src.g / m, src.b / m); };
 
-/* ================= fixture arrays: any number of beam and laser groups ================= */
-// Each group is plain data in S.groups (saved to localStorage and .LED files). Runtime meshes live in RT.
-// Fixtures are laid out in the group's local space (line along X, forward is +Z, beams hang along -Y),
-// then placed by the group's position and rotation. An anchor ("Attach to") keeps a group riding on the
-// truss, stage edge, towers or LED as those change; edits made after attaching act as an offset.
+/* ================= fixtures: beam, laser and pyro arrays, and light meshes ================= */
+// Each fixture group is plain data in S.groups (saved to localStorage and .LED files); runtime meshes live in RT.
+// Beam, laser and pyro arrays are laid out in the group's local space (line along X, forward +Z, beams hang
+// along -Y, pyro fires along +Y), then placed by the group's position and rotation. An anchor ("Attach to")
+// keeps a group riding on the truss, stage edge, towers or LED as those change; later moves act as an offset.
+// Light-mesh groups have no transform: they turn chosen stage objects into emissive lights.
 const fxRoot = new THREE.Group(); scene.add(fxRoot);
 const overlay = new THREE.Scene();
 const beamU = { uLen: { value: 38 }, uNoise: U.noise, uTime: U.time, uWind: U.wind, uHaze: U.haze, uNoiseAmt: U.noiseAmt };
@@ -786,11 +970,28 @@ const laserMat = addMat(laserU, LASER_VERT, LASER_FRAG, { side: THREE.DoubleSide
 const HEAD_GEO = (() => { const g = new THREE.CylinderGeometry(0.14, 0.18, 0.42, 16); g.translate(0, 0.21, 0); return g; })();
 const BASE_GEO = new THREE.BoxGeometry(0.46, 0.16, 0.36);
 const HOUSING_GEO = new THREE.BoxGeometry(0.42, 0.22, 0.36);
+const below = (g, h) => { g.translate(0, -h / 2, 0); return g; };
+const PYRO_GEO = {
+  flame: below(new THREE.BoxGeometry(0.42, 0.32, 0.42), 0.32),
+  smoke: below(new THREE.CylinderGeometry(0.07, 0.15, 0.5, 12), 0.5),
+  sparks: below(new THREE.BoxGeometry(0.38, 0.24, 0.38), 0.24),
+  confetti: below(new THREE.CylinderGeometry(0.1, 0.12, 0.65, 14), 0.65)
+};
+const PYRO_PER = { flame: 150, smoke: 80, sparks: 300, confetti: 240 };
+const PYRO_KINDS = ['flame', 'smoke', 'sparks', 'confetti'];
+const PYRO_PRESETS = ['together', 'chase', 'bpm', 'random', 'continuous', 'manual'];
+const LIGHT_PRESETS = ['static', 'flicker', 'chase', 'sweep', 'wave', 'pulse', 'strobe', 'bpm'];
+const CMODES = ['solid', 'duo', 'rainbow', 'rgb', 'led'];
+const PYRO_CMODES = ['natural', 'solid', 'duo', 'rainbow'];
+const TYPES = ['beam', 'laser', 'pyro', 'light'];
+const TYPE_NAME = { beam: 'Beams', laser: 'Lasers', pyro: 'Pyro', light: 'Light' };
+const KIND_NAME = { flame: 'Flame', smoke: 'Smoke', sparks: 'Sparks', confetti: 'Confetti' };
+const KIND_COLOR = { flame: '#ff7a2a', smoke: '#c9ced6', sparks: '#ffc35a', confetti: '#ff5fa2' };
 const pickMat = new THREE.MeshBasicMaterial();
 const BEAM_LEN = 38;
 const RT = new Map();
-let selGid = null, lastDeleted = null;
-const BUILD_KEYS = new Set(['layout', 'count', 'rows', 'angle', 'beams', 'stands', 'on']);
+let selGid = null, lastDeleted = null, lightPick = null;
+const BUILD_KEYS = new Set(['layout', 'count', 'rows', 'angle', 'beams', 'stands', 'on', 'kind']);
 const LAYOUT_KEYS = new Set(['pos', 'rot', 'size', 'bend', 'rowGap']);
 const HEX = /^#[0-9a-f]{6}$/i;
 const LAYOUTS = ['line', 'arc', 'circle', 'grid', 'column'];
@@ -800,48 +1001,61 @@ const fr = x => x - Math.floor(x);
 const getPath = (o, p) => p.split('.').reduce((a, k) => a?.[k], o);
 const setPath = (o, p, v) => { const ks = p.split('.'), last = ks.pop(); ks.reduce((a, k) => a[k], o)[last] = v; };
 const selGroup = () => (S.groups || []).find(g => g.id === selGid) || null;
-const fixtureCount = g => g.layout === 'grid' ? g.count * g.rows : g.count;
+const fixtureCount = g => g.type === 'light' ? g.members.length : g.layout === 'grid' ? g.count * g.rows : g.count;
 
 function newGroup(type, o = {}) {
-  const n = (S.groups || []).filter(g => g.type === type).length + 1;
+  const n = (S.groups || []).filter(g => g.type === type).length + 1, pyro = type === 'pyro', light = type === 'light';
   return Object.assign({
-    id: 'g' + Math.random().toString(36).slice(2, 9), type, name: `${type === 'beam' ? 'Beams' : 'Lasers'} ${n}`, on: true,
-    layout: 'line', count: type === 'beam' ? 12 : 4, rows: 2, rowGap: 2, size: 18, bend: 40,
+    id: 'g' + Math.random().toString(36).slice(2, 9), type, name: `${TYPE_NAME[type]} ${n}`, on: true,
+    layout: 'line', count: type === 'beam' ? 12 : pyro ? 6 : 4, rows: 2, rowGap: 2, size: 18, bend: 40,
     pos: [0, 8, 0], rot: [0, 0, 0], anchor: 'free', anchorAt: null,
-    preset: type === 'beam' ? 'sweep' : 'fan', cmode: 'solid', color: type === 'beam' ? '#a9c8ff' : '#2bff88', color2: '#ff5fa2',
-    speed: 1, intensity: 1, phase: 0, angle: 4, beams: 10, spread: 50, mirror: false, stands: false
+    preset: type === 'beam' ? 'sweep' : type === 'laser' ? 'fan' : pyro ? 'together' : 'chase',
+    cmode: pyro ? 'natural' : 'solid',
+    color: type === 'beam' ? '#a9c8ff' : type === 'laser' ? '#2bff88' : pyro ? '#ff6a2a' : '#ffd29a', color2: pyro ? '#2a8bff' : '#ff5fa2',
+    speed: 1, intensity: light ? 3 : 1, phase: 0, angle: 4, beams: 10, spread: 50, mirror: false, stands: false,
+    kind: 'flame', height: 5, burst: 1, interval: 4, beats: 4,
+    members: [], axis: 'x', base: 0.35
   }, o);
 }
 function sanitizeGroup(o) {
-  const type = o?.type === 'laser' ? 'laser' : 'beam', g = newGroup(type, { name: '' });
+  const type = TYPES.includes(o?.type) ? o.type : 'beam', g = newGroup(type, { name: '' });
   for (const k in g) {
     if (!o || !(k in o)) continue;
     if (k === 'anchorAt' || k === 'pos' || k === 'rot') g[k] = Array.isArray(o[k]) && o[k].length === 3 && o[k].every(Number.isFinite) ? o[k].slice() : g[k];
+    else if (k === 'members') g.members = Array.isArray(o.members) ? o.members.filter(m => m && Number.isFinite(m.i) && typeof m.name === 'string').slice(0, 400).map(m => ({ i: m.i, name: m.name.slice(0, 160) })) : [];
     else if (typeof o[k] === typeof g[k]) g[k] = o[k];
   }
-  if (!HEX.test(g.color)) g.color = type === 'beam' ? '#a9c8ff' : '#2bff88';
+  if (!HEX.test(g.color)) g.color = newGroup(type).color;
   if (!HEX.test(g.color2)) g.color2 = '#ff5fa2';
   if (!LAYOUTS.includes(g.layout)) g.layout = 'line';
-  if (!ANCHORS.includes(g.anchor)) g.anchor = 'free';
-  g.count = clamp(Math.round(g.count) || 1, 1, type === 'beam' ? 48 : 16); g.rows = clamp(Math.round(g.rows) || 1, 1, 8); g.beams = clamp(Math.round(g.beams) || 1, 1, 32);
-  g.name = String(g.name || (type === 'beam' ? 'Beams' : 'Lasers')).slice(0, 40);
+  if (!ANCHORS.includes(g.anchor) || type === 'light') g.anchor = 'free';
+  if (!PYRO_KINDS.includes(g.kind)) g.kind = 'flame';
+  if (!['x', 'y', 'z'].includes(g.axis)) g.axis = 'x';
+  const presets = type === 'pyro' ? PYRO_PRESETS : type === 'light' ? LIGHT_PRESETS : null;
+  if (presets && !presets.includes(g.preset)) g.preset = presets[0];
+  if (type === 'pyro' ? !PYRO_CMODES.includes(g.cmode) : !CMODES.includes(g.cmode)) g.cmode = type === 'pyro' ? 'natural' : 'solid';
+  g.count = clamp(Math.round(g.count) || 1, 1, type === 'beam' ? 48 : type === 'pyro' ? 24 : 16);
+  g.rows = clamp(Math.round(g.rows) || 1, 1, 8); g.beams = clamp(Math.round(g.beams) || 1, 1, 32);
+  g.height = clamp(+g.height || 5, 0.5, 20); g.burst = clamp(+g.burst || 1, 0.1, 10); g.interval = clamp(+g.interval || 4, 0.3, 30);
+  if (![1, 2, 4, 8, 16].includes(g.beats)) g.beats = 4;
+  g.name = String(g.name || TYPE_NAME[type]).slice(0, 40);
   return g;
 }
 function anchorInfo(anchor, type) {
-  const T = S.truss, W = T.width / 2, H = T.height, z = trussZ(), beam = type === 'beam';
+  const T = S.truss, W = T.width / 2, H = T.height, z = trussZ(), beam = type === 'beam', pyro = type === 'pyro';
   switch (anchor) {
-    case 'truss-front': return { pos: [0, H - 0.62, z], rot: [beam ? 0 : 4, 0, 0], size: T.width - 1.8 };
-    case 'truss-back': return { pos: [0, H - 0.62, z - T.depth], rot: [beam ? 0 : 4, 0, 0], size: T.width - 1.8 };
-    case 'floor': return { pos: [0, F.deckH + (beam ? 0.14 : 0.25), F.front - 0.8], rot: beam ? [0, 0, 180] : [-4, 0, 0], size: Math.max(F.w - 2.4, 2) };
-    case 'edge': return { pos: [0, F.deckH + 1.5, F.front - 0.45], rot: beam ? [0, 0, 180] : [-3, 0, 0], size: F.w * 0.78 };
-    case 'led-top': { const c = F.hasLed ? F.ledMain.c : new V3(0, F.h, F.back + 1), top = F.hasLed ? F.ledTop : F.h; return { pos: [c.x, top + 0.35, c.z], rot: [beam ? 0 : 3, 0, 0], size: (F.hasLed ? F.ledMain.s.x : F.w) * 0.85 }; }
-    case 'tower-left': case 'tower-right': { const s = anchor === 'tower-left' ? -1 : 1; return { pos: [s * W, (1.6 + H - 0.6) / 2, z + 0.45], rot: [0, 0, 180], size: Math.max(H - 2.2, 1), layout: 'column' }; }
-    case 'audience': return { pos: [0, Math.max(H, 8), F.front + 2.2 + S.crowd.depth * 0.5], rot: [0, 0, 0], size: T.width };
+    case 'truss-front': return { pos: [0, H - 0.62, z], rot: pyro ? [0, 0, 180] : [beam ? 0 : 4, 0, 0], size: T.width - 1.8 };
+    case 'truss-back': return { pos: [0, H - 0.62, z - T.depth], rot: pyro ? [0, 0, 180] : [beam ? 0 : 4, 0, 0], size: T.width - 1.8 };
+    case 'floor': return { pos: [0, F.deckH + (beam ? 0.14 : pyro ? 0.02 : 0.25), F.front - (pyro ? 0.5 : 0.8)], rot: beam ? [0, 0, 180] : pyro ? [0, 0, 0] : [-4, 0, 0], size: Math.max(F.w - 2.4, 2) };
+    case 'edge': return { pos: [0, F.deckH + 1.5, F.front - 0.45], rot: beam ? [0, 0, 180] : pyro ? [0, 0, 0] : [-3, 0, 0], size: F.w * 0.78 };
+    case 'led-top': { const c = F.hasLed ? F.ledMain.c : new V3(0, F.h, F.back + 1), top = F.hasLed ? F.ledTop : F.h; return { pos: [c.x, top + 0.35, c.z], rot: [beam || pyro ? 0 : 3, 0, 0], size: (F.hasLed ? F.ledMain.s.x : F.w) * 0.85 }; }
+    case 'tower-left': case 'tower-right': { const s = anchor === 'tower-left' ? -1 : 1; return { pos: [s * W, (1.6 + H - 0.6) / 2, z + 0.45], rot: pyro ? [0, 0, 0] : [0, 0, 180], size: Math.max(H - 2.2, 1), layout: 'column' }; }
+    case 'audience': return { pos: [0, Math.max(H, 8), F.front + 2.2 + S.crowd.depth * 0.5], rot: pyro ? [0, 0, 180] : [0, 0, 0], size: T.width };
   }
   return null;
 }
 function placeGroup(g, anchor) {
-  const a = anchorInfo(anchor, g.type);
+  const a = g.type === 'light' ? null : anchorInfo(anchor, g.type);
   if (!a) { g.anchor = 'free'; g.anchorAt = null; return; }
   g.anchor = anchor; g.pos = a.pos.map(v => +v.toFixed(3)); g.rot = a.rot.slice(); g.size = +a.size.toFixed(2);
   if (a.layout) g.layout = a.layout; else if (g.layout === 'column') g.layout = 'line';
@@ -850,7 +1064,7 @@ function placeGroup(g, anchor) {
 }
 function refreshAnchors() {
   for (const g of S.groups || []) {
-    if (g.anchor === 'free') continue;
+    if (g.anchor === 'free' || g.type === 'light') continue;
     const a = anchorInfo(g.anchor, g.type); if (!a) continue;
     if (g.anchorAt) for (let i = 0; i < 3; i++) g.pos[i] = +(g.pos[i] + a.pos[i] - g.anchorAt[i]).toFixed(3);
     else g.pos = a.pos.slice();
@@ -909,13 +1123,37 @@ function destroyGroup(id) {
   fxRoot.remove(rt.root);
   rt.root.traverse(o => { if (o.isInstancedMesh) o.dispose(); });
   rt.cone?.geometry.dispose(); rt.lmesh?.geometry.dispose(); rt.glow?.dispose(); rt.spots?.dispose();
+  if (rt.pmesh) { rt.pmesh.geometry.dispose(); rt.pmesh.material.dispose(); }
+  if (rt.lmats) {
+    for (const r of meshRecs) if (r.lgid === id && r.lmat) { r.lmat = null; r.mesh.material = stageMat; }
+    for (const m of rt.lmats) m.dispose();
+  }
   RT.delete(id);
 }
 function buildGroup(g) {
   const clk = RT.get(g.id)?.clk || 0;
   destroyGroup(g.id);
-  const n = fixtureCount(g), root = new THREE.Group();
-  const rt = { g, root, M: new THREE.Matrix4(), Q: new THREE.Quaternion(), fx: [], clk, n };
+  const root = new THREE.Group(), rt = { g, root, M: new THREE.Matrix4(), Q: new THREE.Quaternion(), fx: [], clk };
+  if (g.type === 'light') {
+    rt.lu = { uT: { value: 0 }, uBeat: { value: 0 }, uInt: { value: 0 }, uBase: { value: 0.35 }, uCount: { value: 1 }, uPreset: { value: 0 }, uCMode: { value: 0 }, uAxis: { value: 0 }, uMin: { value: 0 }, uMax: { value: 1 }, uColA: { value: new THREE.Color() }, uColB: { value: new THREE.Color() }, uLed: { value: mainColor } };
+    const used = new Set(); rt.recs = [];
+    g.members = g.members.filter(m => {
+      let rec = meshRecs[m.i];
+      if (!rec || rec.name !== m.name || used.has(rec)) rec = meshRecs.find(r => r.name === m.name && !used.has(r));
+      if (!rec) return false;
+      used.add(rec); m.i = meshRecs.indexOf(rec); rt.recs.push(rec); return true;
+    });
+    rt.lu.uCount.value = rt.recs.length;
+    rt.lmats = rt.recs.map((rec, k) => {
+      const mat = new THREE.ShaderMaterial({ uniforms: { ...rt.lu, uIdx: { value: k } }, vertexShader: LIGHT_VERT, fragmentShader: LIGHT_FRAG, side: THREE.DoubleSide });
+      if (rec.role === 'light' && rec.lgid && rec.lgid !== g.id) { const og = (S.groups || []).find(x => x.id === rec.lgid); if (og) og.members = og.members.filter(m => meshRecs[m.i] !== rec); }
+      rec.role = 'light'; rec.lgid = g.id; rec.lmat = mat; applyRole(rec);
+      return mat;
+    });
+    fxRoot.add(root); RT.set(g.id, rt); relayoutGroup(g);
+    return;
+  }
+  const n = fixtureCount(g);
   rt.pick = new THREE.Mesh(BOX, pickMat); rt.pick.visible = false; rt.pick.matrixAutoUpdate = false; rt.pick.userData.gid = g.id; root.add(rt.pick);
   if (g.on) {
     if (g.type === 'beam') {
@@ -930,13 +1168,26 @@ function buildGroup(g) {
       rt.glow = makeGlow(n, 0.42); rt.spots = makeSpots(n);
       Object.assign(rt, { L, tanH, rTop });
       root.add(rt.cone, rt.heads, rt.bases, rt.glow.mesh, rt.spots.mesh);
-    } else {
+    } else if (g.type === 'laser') {
       const m = n * g.beams, geo = quadGeo(m, -0.5, 0.5, 0, 1);
       rt.A = { s: instAttr(geo, 'aStart', m, 3), d: instAttr(geo, 'aDir', m, 3), l: instAttr(geo, 'aLen', m, 1), c: instAttr(geo, 'aColor', m, 3), i: instAttr(geo, 'aInt', m, 1) };
       rt.lmesh = new THREE.Mesh(geo, laserMat); rt.lmesh.frustumCulled = false; rt.lmesh.renderOrder = 2;
       rt.housings = new THREE.InstancedMesh(HOUSING_GEO, fixtureMat, n);
       rt.glow = makeGlow(n, 0.2);
       root.add(rt.lmesh, rt.housings, rt.glow.mesh);
+    } else {
+      const per = PYRO_PER[g.kind], m = n * per, geo = quadGeo(m, -1, 1, -1, 1), r = rng(m * 31 + n);
+      const seed = new Float32Array(m * 4), em = new Float32Array(m);
+      for (let i = 0; i < m; i++) { seed.set([r(), r(), r(), r()], i * 4); em[i] = Math.floor(i / per); }
+      geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seed, 4)); geo.setAttribute('aEm', new THREE.InstancedBufferAttribute(em, 1));
+      rt.pA = { o: instAttr(geo, 'aOrigin', m, 3), u: instAttr(geo, 'aUp', m, 3) };
+      rt.per = per; rt.cueT = -1e4; rt.level = 0;
+      rt.pu = { uTime: U.time, uNoise: U.noise, uWind: U.wind, uPhase: { value: 0 }, uPreset: { value: 0 }, uInterval: { value: 4 }, uBurst: { value: 1 }, uBeat: { value: 2 }, uCount: { value: n }, uCueT: { value: -1e4 }, uCueChase: { value: 0 }, uHeight: { value: 5 }, uInt: { value: 1 }, uCMode: { value: 0 }, uColA: { value: new THREE.Color() }, uColB: { value: new THREE.Color() }, uLight: crowdU.uLedLight, uAmb: crowdU.uAmb };
+      const additive = g.kind === 'flame' || g.kind === 'sparks', opaque = g.kind === 'confetti';
+      const mat = new THREE.ShaderMaterial({ uniforms: rt.pu, defines: { KIND: PYRO_KINDS.indexOf(g.kind) }, vertexShader: PYRO_VERT, fragmentShader: PYRO_FRAG, transparent: !opaque, depthWrite: opaque, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending, side: THREE.DoubleSide });
+      rt.pmesh = new THREE.Mesh(geo, mat); rt.pmesh.frustumCulled = false; rt.pmesh.renderOrder = additive ? 3 : 2;
+      rt.units = new THREE.InstancedMesh(PYRO_GEO[g.kind], fixtureMat, n);
+      root.add(rt.pmesh, rt.units);
     }
     if (g.stands) { rt.poles = new THREE.InstancedMesh(CYL, fixtureMat, n); root.add(rt.poles); }
   }
@@ -947,6 +1198,13 @@ const _ge = new THREE.Euler(), _gp = new V3(), _gq = new THREE.Quaternion(), _gm
 function relayoutGroup(g) {
   const rt = RT.get(g.id); if (!rt) return;
   rt.g = g;
+  if (g.type === 'light') {
+    const box = new THREE.Box3(); for (const r of rt.recs) box.expandByObject(r.mesh);
+    rt.bbox = box;
+    rt.pickM = box.isEmpty() ? null : new THREE.Matrix4().compose(box.getCenter(new V3()), _gq.identity(), box.getSize(new V3()).addScalar(0.15));
+    if (g.id === selGid) updateSelBox();
+    return;
+  }
   rt.Q.setFromEuler(_ge.set(deg(g.rot[0]), deg(g.rot[1]), deg(g.rot[2])));
   rt.M.compose(_gp.fromArray(g.pos), rt.Q, ONE);
   rt.fx = layoutPoints(g).map(f => Object.assign(f, { wp: f.p.clone().applyMatrix4(rt.M), wq: rt.Q.clone().multiply(f.q) }));
@@ -954,27 +1212,37 @@ function relayoutGroup(g) {
   box.expandByScalar(0.45);
   rt.pickM = new THREE.Matrix4().multiplyMatrices(rt.M, _gm.compose(box.getCenter(new V3()), _gq.identity(), box.getSize(new V3())));
   rt.pick.matrix.copy(rt.pickM); rt.pick.matrixWorldNeedsUpdate = true; rt.pick.updateMatrixWorld();
+  rt.center = new V3(); rt.upW = new V3(0, 1, 0).applyQuaternion(rt.Q);
   rt.fx.forEach((f, i) => {
+    rt.center.add(f.wp);
     if (rt.bases) { _m.compose(_v.set(0, 0.36, 0).applyQuaternion(f.wq).add(f.wp), f.wq, ONE); rt.bases.setMatrixAt(i, _m); }
     if (rt.housings) { _m.compose(_v.set(0, 0, -0.2).applyQuaternion(f.wq).add(f.wp), f.wq, ONE); rt.housings.setMatrixAt(i, _m); }
+    if (rt.units) { _m.compose(f.wp, f.wq, ONE); rt.units.setMatrixAt(i, _m); }
     if (rt.poles) {
       const gy = groundAt(f.wp.x, f.wp.z), h = f.wp.y - gy - 0.12;
       _m.compose(_v.set(f.wp.x, gy + h / 2, f.wp.z), _q.identity(), h > 0.2 ? _s.set(0.035, h, 0.035) : _s.set(0, 0, 0)); rt.poles.setMatrixAt(i, _m);
     }
+    if (rt.pA) {
+      _v2.set(0, 1, 0).applyQuaternion(f.wq);
+      for (let j = 0, k = i * rt.per; j < rt.per; j++, k++) { rt.pA.o.setXYZ(k, f.wp.x, f.wp.y, f.wp.z); rt.pA.u.setXYZ(k, _v2.x, _v2.y, _v2.z); }
+    }
   });
-  for (const k of ['bases', 'housings', 'poles']) if (rt[k]) { rt[k].instanceMatrix.needsUpdate = true; rt[k].computeBoundingSphere(); }
+  if (rt.fx.length) rt.center.divideScalar(rt.fx.length);
+  if (rt.pA) { rt.pA.o.needsUpdate = true; rt.pA.u.needsUpdate = true; }
+  for (const k of ['bases', 'housings', 'poles', 'units']) if (rt[k]) { rt[k].instanceMatrix.needsUpdate = true; rt[k].computeBoundingSphere(); }
   if (g.id === selGid) updateSelBox();
 }
 function rebuildAllGroups() {
   for (const id of [...RT.keys()]) destroyGroup(id);
   ensureGroups();
   for (const g of S.groups) buildGroup(g);
+  for (const r of meshRecs) if (r.role === 'light' && !RT.has(r.lgid)) { r.role = 'stage'; r.lgid = null; r.lmat = null; applyRole(r); }
   if (selGid && !selGroup()) selectGroup(null); else syncSelection();
   renderGroupList();
 }
 function relayoutAll() { for (const g of S.groups || []) relayoutGroup(g); syncSelection(); }
 
-const _dir = new V3(), _dirL = new V3(), _c = new THREE.Color(), _cA = new THREE.Color(), _cB = new THREE.Color();
+const _dir = new V3(), _c = new THREE.Color(), _cA = new THREE.Color(), _cB = new THREE.Color();
 const RGB3 = [new THREE.Color('#ff2a3a'), new THREE.Color('#2aff5a'), new THREE.Color('#2a6bff')];
 function groupColor(g, i, u, T, out) {
   if (g.cmode === 'duo') return out.copy(i % 2 ? _cB : _cA);
@@ -985,13 +1253,65 @@ function groupColor(g, i, u, T, out) {
 }
 function updateGroups(t, dt) {
   const R = S.rig, recv = [...F.receivers, { y: 0, x0: -1e9, x1: 1e9, z0: -1e9, z1: 1e9 }];
+  pyroGlow.setRGB(0, 0, 0);
+  let li = 0;
   for (const rt of RT.values()) {
-    const g = rt.g; if (!g.on || !rt.fx.length) continue;
+    const g = rt.g;
     rt.clk += dt * g.speed * R.speed;
     const T = rt.clk + g.phase, dim = g.intensity * R.dimmer;
     _cA.set(g.color); _cB.set(g.color2);
-    if (g.type === 'beam') updateBeamGroup(rt, g, T, dim, recv); else updateLaserGroup(rt, g, T, dim);
+    if (g.type === 'light') { updateLightGroup(rt, g, T, g.on ? dim : 0, t); continue; }
+    if (!g.on || !rt.fx.length) continue;
+    if (g.type === 'beam') updateBeamGroup(rt, g, T, dim, recv);
+    else if (g.type === 'laser') updateLaserGroup(rt, g, T, dim);
+    else {
+      updatePyroGroup(rt, g, t);
+      if (rt.level > 0.002) {
+        const fl = g.kind === 'flame', amt = rt.level * dim;
+        _c.set(fl ? 0xff7a2a : 0xffc35a);
+        if (li < pyroLights.length) { const Lp = pyroLights[li++]; Lp.color.copy(_c); Lp.intensity = amt * (fl ? 900 : 220) * (0.4 + g.height * 0.12); Lp.position.copy(rt.center).addScaledVector(rt.upW, g.height * 0.45); }
+        pyroGlow.add(_c.multiplyScalar(amt * (fl ? 0.5 : 0.18)));
+      }
+    }
   }
+  for (; li < pyroLights.length; li++) pyroLights[li].intensity = 0;
+}
+function updateLightGroup(rt, g, T, dim, t) {
+  const u = rt.lu, ax = Math.max(0, 'xyz'.indexOf(g.axis)), bpm = S.crowd.bpm;
+  u.uT.value = T; u.uBeat.value = (t + g.phase) * bpm / 60; u.uInt.value = dim; u.uBase.value = g.base;
+  u.uPreset.value = Math.max(0, LIGHT_PRESETS.indexOf(g.preset)); u.uCMode.value = Math.max(0, CMODES.indexOf(g.cmode));
+  u.uColA.value.copy(_cA); u.uColB.value.copy(_cB); u.uAxis.value = ax;
+  if (rt.bbox && !rt.bbox.isEmpty()) { u.uMin.value = rt.bbox.min.getComponent(ax); u.uMax.value = rt.bbox.max.getComponent(ax); }
+}
+function pyroFire(g, e, n, t, cueT) {
+  const tt = t - g.phase, I = Math.max(g.interval, 0.2), B = g.burst, md = (a, b) => a - b * Math.floor(a / b);
+  let on = false;
+  switch (g.preset) {
+    case 'together': on = md(tt, I) < B; break;
+    case 'chase': on = md(tt - (n > 1 ? e / (n - 1) * I * 0.5 : 0), I) < B; break;
+    case 'bpm': { const b = 60 / S.crowd.bpm * g.beats; on = md(tt, b) < Math.min(B, b * 0.5); break; }
+    case 'random': on = hash(e * 13.1, Math.floor(tt / I) * 7.7) > 0.5 && md(tt, I) < B; break;
+    case 'continuous': on = true; break;
+  }
+  const ct = t - cueT - (g.preset === 'chase' ? e * 0.15 : 0);
+  return on || (ct >= 0 && ct <= B) ? 1 : 0;
+}
+function updatePyroGroup(rt, g, t) {
+  const u = rt.pu;
+  u.uPhase.value = g.phase; u.uPreset.value = Math.max(0, PYRO_PRESETS.indexOf(g.preset)); u.uInterval.value = Math.max(g.interval, 0.2); u.uBurst.value = g.burst;
+  u.uBeat.value = 60 / S.crowd.bpm * g.beats; u.uCount.value = rt.fx.length; u.uCueT.value = rt.cueT; u.uCueChase.value = g.preset === 'chase' ? 1 : 0;
+  u.uHeight.value = g.height; u.uInt.value = g.intensity * S.rig.dimmer; u.uCMode.value = Math.max(0, PYRO_CMODES.indexOf(g.cmode));
+  u.uColA.value.copy(_cA); u.uColB.value.copy(_cB);
+  if (g.kind === 'flame' || g.kind === 'sparks') {
+    const n = rt.fx.length; let s = 0;
+    for (let e = 0; e < n; e++) s += pyroFire(g, e, n, t - 0.1, rt.cueT);
+    rt.level += (s / Math.max(n, 1) - rt.level) * 0.35;
+  } else rt.level = 0;
+}
+function firePyro(g) { const rt = RT.get(g?.id); if (!rt || g.type !== 'pyro' || !g.on) return false; rt.cueT = U.time.value; return true; }
+function fireAllPyro() {
+  let n = 0; for (const g of S.groups || []) if (firePyro(g)) n++;
+  toast(n ? `Fired ${n} pyro array${n > 1 ? 's' : ''}` : 'No pyro arrays yet. Add one in Rig.');
 }
 function updateBeamGroup(rt, g, T, dim, recv) {
   rt.fx.forEach((f, i) => {
@@ -1058,7 +1378,7 @@ function updateLaserGroup(rt, g, T, dim) {
       const ce = Math.cos(el);
       _dir.set(ce * Math.sin(yaw), Math.sin(el), ce * Math.cos(yaw)).applyQuaternion(f.wq).normalize();
       let len = 75; if (_dir.y < -0.002) len = Math.min(len, Math.max(f.wp.y - 0.01, 0) / -_dir.y);
-      groupColor(g, g.cmode === 'duo' ? ei : g.cmode === 'rainbow' ? j : ei, g.cmode === 'rainbow' ? u : f.u, T, _c);
+      groupColor(g, g.cmode === 'rainbow' ? j : ei, g.cmode === 'rainbow' ? u : f.u, T, _c);
       const I = k * dim; kSum += I;
       A.s.setXYZ(idx, f.wp.x, f.wp.y, f.wp.z); A.d.setXYZ(idx, _dir.x, _dir.y, _dir.z); A.l.setX(idx, len); A.c.setXYZ(idx, _c.r, _c.g, _c.b); A.i.setX(idx, I);
     }
@@ -1066,6 +1386,33 @@ function updateLaserGroup(rt, g, T, dim) {
   });
   for (const a of Object.values(A)) a.needsUpdate = true;
   rt.glow.flush();
+}
+
+/* ---- light-mesh membership ---- */
+function afterRoleChange() { computeLed(); refreshAnchors(); relayoutAll(); renderObjects(); updateModelInfo(); renderDock(); }
+function lightTargetGroup() {
+  const s = selGroup(); if (s?.type === 'light') return s;
+  let g = (S.groups || []).find(x => x.type === 'light');
+  if (!g) { g = newGroup('light'); S.groups.push(g); }
+  return g;
+}
+function addToLight(rec, g = lightTargetGroup()) {
+  if (rec.role === 'light' && rec.lgid === g.id) return g;
+  if (rec.role === 'light') removeFromLight(rec, true);
+  g.members.push({ i: meshRecs.indexOf(rec), name: rec.name });
+  buildGroup(g); renderGroupList(); if (g.id === selGid) syncGroupEditor(); save();
+  return g;
+}
+function removeFromLight(rec, quiet = false) {
+  const g = (S.groups || []).find(x => x.id === rec.lgid);
+  rec.role = 'stage'; rec.lgid = null; rec.lmat = null; applyRole(rec);
+  if (g) { g.members = g.members.filter(m => meshRecs[m.i] !== rec); buildGroup(g); }
+  if (!quiet) { renderGroupList(); if (g && g.id === selGid) syncGroupEditor(); save(); }
+}
+function setLightPick(id) {
+  lightPick = id; document.body.classList.toggle('picking', !!id); hidePick();
+  if (id) toast('Click objects in the view to add or remove them. Press Esc or Done when finished.', 5000);
+  if (selGroup()?.type === 'light') syncGroupEditor();
 }
 
 /* ---- selection and the transform gizmo ---- */
@@ -1079,7 +1426,7 @@ tc.addEventListener('dragging-changed', e => { controls.enabled = !e.value; if (
 tc.addEventListener('mouseDown', () => { const g = selGroup(); if (g) scaleBase = { size: g.size, rowGap: g.rowGap }; });
 tc.addEventListener('mouseUp', () => { proxy.scale.set(1, 1, 1); scaleBase = null; syncGroupEditor(); save(); });
 tc.addEventListener('objectChange', () => {
-  const g = selGroup(); if (!g) return;
+  const g = selGroup(); if (!g || g.type === 'light') return;
   if (tc.mode === 'scale') {
     if (!scaleBase) return;
     g.size = +clamp(scaleBase.size * Math.abs(g.layout === 'column' ? proxy.scale.y : proxy.scale.x), 0, 200).toFixed(2);
@@ -1099,7 +1446,7 @@ function setGizmoMode(m) {
   $$('#gMode button').forEach(b => b.classList.toggle('on', b.dataset.v === m));
 }
 function syncProxy() {
-  const g = selGroup(); if (!g) return;
+  const g = selGroup(); if (!g || g.type === 'light') return;
   proxy.position.fromArray(g.pos); proxy.rotation.set(deg(g.rot[0]), deg(g.rot[1]), deg(g.rot[2])); proxy.scale.set(1, 1, 1); proxy.updateMatrixWorld();
 }
 function updateSelBox() {
@@ -1108,9 +1455,10 @@ function updateSelBox() {
   selBox.matrix.copy(rt.pickM); selBox.matrixWorldNeedsUpdate = true; selBox.visible = true;
 }
 function selectGroup(id, focus = false) {
+  if (lightPick && lightPick !== id) setLightPick(null);
   selGid = id && (S.groups || []).some(g => g.id === id) ? id : null;
   const g = selGroup();
-  if (g) { syncProxy(); tc.attach(proxy); setGizmoMode(tc.mode || 'translate'); } else tc.detach();
+  if (g && g.type !== 'light') { syncProxy(); tc.attach(proxy); setGizmoMode(tc.mode || 'translate'); } else tc.detach();
   updateSelBox(); renderGroupList(); renderGroupEditor();
   if (g && focus) {
     setTab('rig');
@@ -1119,36 +1467,44 @@ function selectGroup(id, focus = false) {
   }
 }
 function syncSelection() {
-  if (selGroup()) { syncProxy(); updateSelBox(); syncGroupEditor(); }
+  const g = selGroup();
+  if (g) { if (g.type !== 'light') syncProxy(); updateSelBox(); syncGroupEditor(); }
   else { tc.detach(); selBox.visible = false; }
 }
 function addGroup(type) {
-  const order = type === 'beam' ? ['truss-front', 'floor', 'truss-back', 'tower-left', 'tower-right', 'audience'] : ['edge', 'led-top', 'truss-front', 'audience', 'floor'];
-  const used = new Set(S.groups.filter(g => g.type === type).map(g => g.anchor));
   const g = newGroup(type);
+  if (type === 'light') {
+    S.groups.push(g); buildGroup(g); selectGroup(g.id, true); setLightPick(g.id); save();
+    return;
+  }
+  const order = { beam: ['truss-front', 'floor', 'truss-back', 'tower-left', 'tower-right', 'audience'], laser: ['edge', 'led-top', 'truss-front', 'audience', 'floor'], pyro: ['floor', 'edge', 'truss-front', 'led-top', 'audience'] }[type];
+  const used = new Set(S.groups.filter(x => x.type === type).map(x => x.anchor));
   const free = order.find(a => !used.has(a));
-  if (free) placeGroup(g, free); else { g.pos = [0, 6, F.front + 4]; g.size = 12; }
+  if (free) placeGroup(g, free); else { g.pos = [0, type === 'pyro' ? F.deckH : 6, F.front + 4]; g.size = 12; }
   S.groups.push(g); buildGroup(g); selectGroup(g.id, true); setGizmoMode('translate'); save();
   toast(`Added ${g.name}. Drag the gizmo to place it, or pick where to attach it.`, 4500);
 }
 function duplicateGroup() {
   const g = selGroup(); if (!g) return;
   const c = sanitizeGroup(structuredClone(g));
-  c.id = 'g' + Math.random().toString(36).slice(2, 9); c.name = `${g.name} copy`.slice(0, 40); c.pos[2] = +(c.pos[2] - 1).toFixed(3);
+  c.id = 'g' + Math.random().toString(36).slice(2, 9); c.name = `${g.name} copy`.slice(0, 40);
+  if (c.type === 'light') c.members = []; else c.pos[2] = +(c.pos[2] - 1).toFixed(3);
   if (c.anchorAt) c.anchorAt = c.anchorAt.slice();
-  S.groups.splice(S.groups.indexOf(g) + 1, 0, c); buildGroup(c); selectGroup(c.id, true); setGizmoMode('translate'); save();
-  toast(`Duplicated as ${c.name}`);
+  S.groups.splice(S.groups.indexOf(g) + 1, 0, c); buildGroup(c); selectGroup(c.id, true);
+  if (c.type === 'light') setLightPick(c.id); else setGizmoMode('translate');
+  save(); toast(`Duplicated as ${c.name}`);
 }
 function deleteGroup() {
   const g = selGroup(); if (!g) return;
   const i = S.groups.indexOf(g); lastDeleted = { g, i };
-  S.groups.splice(i, 1); destroyGroup(g.id); selectGroup(null); save();
+  if (g.type === 'light') for (const r of meshRecs) if (r.lgid === g.id) { r.role = 'stage'; r.lgid = null; r.lmat = null; applyRole(r); }
+  S.groups.splice(i, 1); destroyGroup(g.id); selectGroup(null); renderObjects(); save();
   toast(`Deleted ${g.name}. Press Ctrl+Z to bring it back.`, 5000);
 }
 function undoDelete() {
   if (!lastDeleted) return false;
   const { g, i } = lastDeleted; lastDeleted = null;
-  S.groups.splice(Math.min(i, S.groups.length), 0, g); buildGroup(g); selectGroup(g.id, true); save();
+  S.groups.splice(Math.min(i, S.groups.length), 0, g); buildGroup(g); selectGroup(g.id, true); renderObjects(); save();
   toast(`Restored ${g.name}`); return true;
 }
 
@@ -1540,6 +1896,7 @@ function restoreRoles(roles) {
     used.add(rec);
     const role = r.role === 'led' ? 'main' : r.role;
     if ((role === 'main' || role === 'live') && !rec.mesh.geometry.attributes.uv) continue;
+    if (role === 'light' || rec.role === 'light') continue;
     if (ROLE_LABEL[role]) { rec.role = role; applyRole(rec); }
   }
   computeLed(); refreshAnchors(); relayoutAll(); renderObjects(); updateModelInfo();
@@ -1598,13 +1955,15 @@ function applyCrowd() {
   crowdU.uEnergy.value = c.energy; crowdU.uJump.value = c.jump; crowdU.uBpm.value = c.bpm; crowdU.uSticks.value = c.sticks ? 1 : 0; crowdU.uTone.value = c.tone;
   crowdU.uSMode.value = ['solid', 'wave', 'rainbow', 'led', 'random'].indexOf(c.smode); crowdU.uSColor.value.set(c.scolor); crowdU.uSBright.value = c.sbright;
 }
+function applyGlass() { const G = S.glass; glassMat.color.set(G.tint); glassMat.transmission = G.clarity; glassMat.roughness = G.frost; glassMat.envMapIntensity = G.reflect; }
 function applyView() {
   const v = S.view;
+  if (staticEnv && (scene.environment === staticEnv) === v.liveEnv) setEnvMode();
   bloomPass.strength = v.bloom; renderer.toneMappingExposure = v.exposure; controls.autoRotate = v.autoRotate;
   const target = v.quality === 'low' ? 0.6 : v.quality === 'high' ? 1 : null;
   if (target !== null && target !== renderScale) { renderScale = target; resize(); }
 }
-function applyAll() { applyStage(); applyLed(); applyFog(); applyCrowd(); applyView(); }
+function applyAll() { applyStage(); applyLed(); applyGlass(); applyFog(); applyCrowd(); applyView(); }
 function changed(k) {
   const [grp, key] = k.split('.');
   if (grp === 'stage') applyStage(key);
@@ -1613,6 +1972,7 @@ function changed(k) {
   else if (grp === 'fog') applyFog();
   else if (grp === 'crowd') { if (['on', 'count', 'depth'].includes(key)) buildCrowd(); if (key === 'depth') { refreshAnchors(); relayoutAll(); } applyCrowd(); }
   else if (grp === 'view') applyView();
+  else if (grp === 'glass') applyGlass();
   if (key === 'on') syncAll();
   save();
 }
@@ -1666,16 +2026,24 @@ function bindUI() {
   bindGroupUI();
   $$('.ovl').forEach(o => o.addEventListener('click', e => { if (o.id === 'busy') return; if (e.target === o || e.target.closest('[data-close]')) o.hidden = true; }));
 }
-/* ---- fixture array list and editor ---- */
+/* ---- fixture list and editor ---- */
 const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/></svg>';
 const EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><path d="M4 20L20 4"/></svg>';
+const TYPE_TITLE = { beam: 'Beam array', laser: 'Laser array', pyro: 'Pyro array', light: 'Light mesh' };
+function groupInfo(g) {
+  const n = fixtureCount(g);
+  if (g.type === 'beam') return `Beams · ${n}`;
+  if (g.type === 'laser') return `Lasers · ${n}×${g.beams}`;
+  if (g.type === 'pyro') return `${KIND_NAME[g.kind]} · ${n}`;
+  return `Light · ${n} object${n === 1 ? '' : 's'}`;
+}
 function renderGroupList() {
   const list = $('#gList'); if (!list) return;
   const gs = S.groups || [];
   list.innerHTML = gs.length ? gs.map(g => {
-    const info = g.type === 'beam' ? `Beams · ${fixtureCount(g)}` : `Lasers · ${fixtureCount(g)}×${g.beams}`;
-    return `<div class="grow${g.id === selGid ? ' sel' : ''}${g.on ? '' : ' off'}" data-id="${g.id}" role="button" tabindex="0"><span class="gdot" style="background:${HEX.test(g.color) ? g.color : '#888'}"></span><span class="gnm">${esc(g.name)}</span><small>${info}</small><button class="ib sm geye" aria-label="${g.on ? 'Turn off' : 'Turn on'} ${esc(g.name)}" title="${g.on ? 'Turn off' : 'Turn on'}">${g.on ? EYE : EYE_OFF}</button></div>`;
-  }).join('') : '<div class="empty">No arrays yet. Add beams or lasers.</div>';
+    const dot = g.type === 'pyro' && g.cmode === 'natural' ? KIND_COLOR[g.kind] : HEX.test(g.color) ? g.color : '#888';
+    return `<div class="grow${g.id === selGid ? ' sel' : ''}${g.on ? '' : ' off'}" data-id="${g.id}" role="button" tabindex="0"><span class="gdot" style="background:${dot}"></span><span class="gnm">${esc(g.name)}</span><small>${groupInfo(g)}</small><button class="ib sm geye" aria-label="${g.on ? 'Turn off' : 'Turn on'} ${esc(g.name)}" title="${g.on ? 'Turn off' : 'Turn on'}">${g.on ? EYE : EYE_OFF}</button></div>`;
+  }).join('') : '<div class="empty">Nothing yet. Add beams, lasers, pyro or a light mesh.</div>';
 }
 function renderGroupEditor() {
   const ed = $('#gEd'), g = selGroup();
@@ -1683,15 +2051,28 @@ function renderGroupEditor() {
   const W = Math.max(S.truss.width, F.w) / 2 + 30;
   const rng = (k, min, max) => $$(`#gEd input[type=range][data-g="${k}"]`).forEach(n => { n.min = min; n.max = max; });
   rng('pos.0', -W.toFixed(0), W.toFixed(0)); rng('pos.1', -2, Math.max(30, Math.ceil(F.h * 2.5))); rng('pos.2', Math.floor(F.back - 30), Math.ceil(F.front + 80));
-  rng('count', 1, g.type === 'beam' ? 48 : 16);
+  rng('count', 1, g.type === 'beam' ? 48 : g.type === 'pyro' ? 24 : 16);
   syncGroupEditor();
 }
 function syncGroupEditor() {
   const g = selGroup(), ed = $('#gEd'); if (!g || ed.hidden) return;
-  ed.className = `sec type-${g.type} lay-${g.layout}`;
-  $('#gCountLbl').textContent = g.type === 'beam' ? 'Fixtures' : 'Emitters';
+  ed.className = `sec type-${g.type}`;
+  for (const el of $$('#gEd [data-for],#gEd [data-lay],#gEd [data-pp],#gEd [data-lp]')) {
+    const ok = a => !el.dataset[a] || el.dataset[a].split(' ').includes(a === 'for' ? g.type : a === 'lay' ? g.layout : g.preset);
+    el.hidden = !(ok('for') && ok('lay') && ok('pp') && ok('lp'));
+  }
+  $('#gCountLbl').textContent = { beam: 'Fixtures', laser: 'Emitters', pyro: 'Units' }[g.type] || 'Count';
   $('#gSizeLbl').textContent = g.layout === 'circle' ? 'Diameter' : g.layout === 'column' ? 'Height' : 'Length';
-  $('#gEdType').textContent = g.type === 'beam' ? 'Beam array' : 'Laser array';
+  $('#gIntLbl').textContent = g.type === 'light' ? 'Glow' : 'Intensity';
+  $('#gEdType').textContent = TYPE_TITLE[g.type];
+  if (g.type === 'light') {
+    $('#gMembers').innerHTML = g.members.length
+      ? g.members.map((m, k) => `<div class="mrow"><span class="mnum">${k + 1}</span><span class="nm" title="${esc(m.name)}">${esc(m.name)}</span><button class="ib sm mx" data-m="${k}" aria-label="Remove ${esc(m.name)}" title="Remove">×</button></div>`).join('')
+      : '<div class="empty">No objects yet. Pick them in the view, or set an object to Light in Stage → Objects.</div>';
+    const picking = lightPick === g.id;
+    $('#gPick').classList.toggle('pri', picking);
+    $('#gPick').textContent = picking ? 'Done picking' : 'Pick objects in the view';
+  }
   $$('#gEd [data-g]').forEach(syncGNode);
 }
 function syncGNode(n) {
@@ -1708,7 +2089,7 @@ function groupChanged(g, key) {
   const r = key.split('.')[0];
   if (BUILD_KEYS.has(r)) { buildGroup(g); syncSelection(); if (r === 'layout') setGizmoMode(tc.mode); }
   else if (LAYOUT_KEYS.has(r)) { relayoutGroup(g); if (r === 'pos' || r === 'rot') syncProxy(); }
-  if (['name', 'color', 'on', 'count', 'rows', 'beams', 'layout'].includes(r)) renderGroupList();
+  if (['name', 'color', 'cmode', 'on', 'count', 'rows', 'beams', 'layout', 'kind'].includes(r)) renderGroupList();
   save();
 }
 function bindGroupUI() {
@@ -1721,22 +2102,35 @@ function bindGroupUI() {
       $$(`#gEd [data-g="${k}"]`).forEach(x => { if (x !== n) syncGNode(x); });
       if (n.type === 'range') syncGNode(n);
     };
-    if (n.classList.contains('chips')) n.addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (!b) return; apply(b.dataset.v); syncGroupEditor(); });
+    if (n.classList.contains('chips')) n.addEventListener('click', e => {
+      const b = e.target.closest('button[data-v]'), g = selGroup(); if (!b || !g) return;
+      apply(typeof getPath(g, k) === 'number' ? +b.dataset.v : b.dataset.v); syncGroupEditor();
+    });
     else if (n.type === 'checkbox') n.addEventListener('change', () => apply(n.checked));
     else if (n.type === 'range') n.addEventListener('input', () => apply(+n.value));
     else if (n.type === 'number') n.addEventListener('input', () => { const v = parseFloat(n.value); if (Number.isFinite(v)) apply(v); });
-    else if (n.type === 'text') n.addEventListener('input', () => apply(n.value.slice(0, 40) || 'Array'));
+    else if (n.type === 'text') n.addEventListener('input', () => apply(n.value.slice(0, 40) || 'Fixture'));
     else n.addEventListener(n.tagName === 'SELECT' ? 'change' : 'input', () => apply(n.value));
   }
   $('#gList').addEventListener('click', e => {
     const row = e.target.closest('.grow'); if (!row) return;
     const g = S.groups.find(x => x.id === row.dataset.id); if (!g) return;
-    if (e.target.closest('.geye')) { g.on = !g.on; buildGroup(g); renderGroupList(); if (g.id === selGid) syncGroupEditor(); save(); return; }
+    if (e.target.closest('.geye')) { g.on = !g.on; buildGroup(g); renderGroupList(); if (g.id === selGid) syncSelection(); save(); return; }
     selectGroup(g.id === selGid ? null : g.id, g.id !== selGid);
   });
   $('#gList').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('grow')) { e.preventDefault(); selectGroup(e.target.dataset.id, true); } });
   $('#addBeam').onclick = () => addGroup('beam');
   $('#addLaser').onclick = () => addGroup('laser');
+  $('#addPyro').onclick = () => addGroup('pyro');
+  $('#addLight').onclick = () => addGroup('light');
+  $('#fireAll').onclick = fireAllPyro;
+  $('#gFire').onclick = () => { const g = selGroup(); if (firePyro(g)) toast(`Fired ${g.name}`); };
+  $('#gPick').onclick = () => { const g = selGroup(); if (g) setLightPick(lightPick === g.id ? null : g.id); };
+  $('#gMembers').addEventListener('click', e => {
+    const b = e.target.closest('.mx'), g = selGroup(); if (!b || !g) return;
+    const m = g.members[+b.dataset.m], rec = m && meshRecs[m.i];
+    if (rec && rec.lgid === g.id) { removeFromLight(rec); afterRoleChange(); }
+  });
   $('#gDup').onclick = duplicateGroup;
   $('#gDel').onclick = deleteGroup;
   $('#gDone').onclick = () => selectGroup(null);
@@ -1748,7 +2142,11 @@ function setTab(name) { $$('.tabs button').forEach(b => b.classList.toggle('on',
 function setRole(i, role) {
   const rec = meshRecs[i]; if (!rec) return;
   if ((role === 'main' || role === 'live') && !rec.mesh.geometry.attributes.uv) { toast(`${rec.name} has no UVs, so media can't be mapped onto it.`, 5000); renderObjects(); return; }
-  rec.role = role; applyRole(rec); computeLed(); refreshAnchors(); relayoutAll(); renderObjects(); updateModelInfo(); showPickRoles(); renderDock();
+  if (role === rec.role) return;
+  if (rec.role === 'light') removeFromLight(rec);
+  if (role === 'light') { const g = addToLight(rec); toast(`${rec.name} now glows as part of ${g.name}. Pick its preset in Rig.`, 5000); }
+  else { rec.role = role; applyRole(rec); }
+  afterRoleChange(); showPickRoles();
 }
 function renderObjects() {
   const list = $('#objList');
@@ -1819,8 +2217,17 @@ renderer.domElement.addEventListener('pointerup', e => {
   const r = renderer.domElement.getBoundingClientRect();
   ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
-  const picks = [...RT.values()].filter(rt => rt.g.on).map(rt => rt.pick);
+  const picks = lightPick ? [] : [...RT.values()].filter(rt => rt.g.on && rt.pick).map(rt => rt.pick);
   const hit = raycaster.intersectObjects([...meshRecs.map(m => m.mesh), ...picks], false)[0];
+  if (lightPick) {
+    const g = (S.groups || []).find(x => x.id === lightPick), rec = hit && meshRecs.find(m => m.mesh === hit.object);
+    if (g && rec) {
+      if (rec.role === 'light' && rec.lgid === g.id) { removeFromLight(rec); toast(`Removed ${rec.name} from ${g.name}`); }
+      else { addToLight(rec, g); toast(`Added ${rec.name} to ${g.name}`); }
+      afterRoleChange();
+    }
+    return;
+  }
   if (!hit) { hidePick(); selectRec(-1); selectGroup(null); return; }
   if (hit.object.userData.gid) { hidePick(); selectRec(-1); selectGroup(hit.object.userData.gid, true); return; }
   selectGroup(null);
@@ -1890,6 +2297,7 @@ window.addEventListener('keydown', e => {
     if (k === 's' || k === 'S') { setGizmoMode('scale'); return; }
     if (k === 'Delete') { deleteGroup(); return; }
   }
+  if (k === 'p' || k === 'P') { fireAllPyro(); return; }
   if (k === 'h' || k === 'H') toggleUI();
   else if (k === 'm' || k === 'M') setChannel('main');
   else if (k === 'l' || k === 'L') setChannel('live');
@@ -1897,7 +2305,7 @@ window.addEventListener('keydown', e => {
   else if (/^[1-6]$/.test(k)) goCam(CAMS[+k - 1]);
   else if (k === 'f' || k === 'F') toggleFull();
   else if (k === '?') $('#help').hidden = false;
-  else if (k === 'Escape') { $$('.ovl').forEach(o => { if (o.id !== 'busy') o.hidden = true; }); hidePick(); selectGroup(null); document.body.classList.remove('sheet'); }
+  else if (k === 'Escape') { if (lightPick) { setLightPick(null); return; } $$('.ovl').forEach(o => { if (o.id !== 'busy') o.hidden = true; }); hidePick(); selectGroup(null); document.body.classList.remove('sheet'); }
 });
 
 /* ================= resize and loop ================= */
@@ -1918,7 +2326,7 @@ function updateLedLights() {
   }
   const lw = CH.live.hasMesh ? (CH.main.hasMesh ? 0.3 : 1) : 0;
   tmpC.copy(CH.main.color).multiplyScalar(CH.main.k * (1 - lw)).add(_c.copy(CH.live.color).multiplyScalar(CH.live.k * lw));
-  crowdU.uLedLight.value.copy(tmpC).multiplyScalar(2.4);
+  crowdU.uLedLight.value.copy(tmpC).multiplyScalar(2.4).add(pyroGlow);
   const fc = F.fogCh || CH.main;
   fogPass.march.material.uniforms.uLedColor.value.copy(fc.color).multiplyScalar((fc.k || 0) * 0.45);
   hemi.color.setRGB(0.07 + tmpC.r * 0.25, 0.075 + tmpC.g * 0.25, 0.11 + tmpC.b * 0.25);
@@ -1950,8 +2358,9 @@ function tick() {
   for (const ch of Object.values(CH)) ch.color.lerp(ch.target, 1 - Math.exp(-dt * 6));
   updateLedLights();
   updateGroups(t, dt);
+  if (S.view.liveEnv && envTick++ % (renderScale <= 0.625 ? 12 : 5) === 0) captureEnv();
   composer.render(dt);
-  if (tc.object && !document.body.classList.contains('clean')) { renderer.autoClear = false; renderer.clearDepth(); renderer.render(overlay, camera); renderer.autoClear = true; }
+  if ((tc.object || selBox.visible) && !document.body.classList.contains('clean')) { renderer.autoClear = false; renderer.clearDepth(); renderer.render(overlay, camera); renderer.autoClear = true; }
   perf(raw, t);
   if (t - lastUi > 0.25) { updateScrub(); lastUi = t; }
   if (firstFrame) { firstFrame = false; window.__ready = true; setTimeout(() => $('#splash').classList.add('done'), 150); }
@@ -1966,6 +2375,7 @@ async function init() {
   initMedia();
   applyAll();
   buildDemoStage();
+  setEnvMode(); captureEnv();
   bindUI(); syncAll();
   activate(CH.main, CH.main.items[0], true);
   activate(CH.live, CH.live.items[0], true);
@@ -1980,5 +2390,5 @@ async function init() {
     catch (e) { busyDone(); toast(`Couldn't load ${sceneUrl}: ${e.message}`, 8000); }
   }
 }
-if (new URLSearchParams(location.search).has('debug')) window.__dbg = { S, CH, F, camera, controls, composer, fogPass, bloomPass, goCam, meshRecs: () => meshRecs, THREE, openScene, buildSceneJson, writeZip, readZip, RT, tc, proxy, selectGroup, selGroup, setGizmoMode, addGroup };
+if (new URLSearchParams(location.search).has('debug')) window.__dbg = { S, CH, F, camera, controls, composer, fogPass, bloomPass, goCam, meshRecs: () => meshRecs, THREE, openScene, buildSceneJson, writeZip, readZip, RT, tc, proxy, selectGroup, selGroup, setGizmoMode, addGroup, fireAllPyro, addToLight, setLightPick, glassMat, envRT, captureEnv };
 init();
