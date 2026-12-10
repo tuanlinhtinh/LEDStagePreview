@@ -205,6 +205,23 @@ body.clean #showUI{display:inline-flex}
 .mrow .nm{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dot.glass{background:transparent;box-shadow:inset 0 0 0 1.5px #cfe6ff}
 .dot.light{background:#ffd29a;box-shadow:0 0 8px #ffb35a}
+.dot.keep{background:linear-gradient(135deg,#e8c99a,#8a7393)}
+.find{width:100%;box-sizing:border-box;background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px;margin:0 0 6px}
+.obj.mat{grid-template-columns:26px minmax(0,1fr) auto}
+.mth{display:block;width:26px;height:26px;border-radius:7px;background:#1a181d center/cover no-repeat;box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);flex:none}
+.lk{font-size:12px;color:var(--dim);padding:2px 8px;border-radius:99px;background:var(--g2);white-space:nowrap}
+.lk.on{color:var(--ink);background:rgba(255,255,255,.11)}
+.med{margin-top:10px;padding:12px;border-radius:12px;background:rgba(255,255,255,.035);border:1px solid var(--line)}
+.med-h{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.med-h .mth{width:40px;height:40px;border-radius:9px}
+.med-t{flex:1;min-width:0}
+.med-t b{display:block;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.med-t small{display:block;font-size:12px;color:var(--dim)}
+.ib.sm{width:30px;height:30px}.ib.sm svg{width:15px;height:15px}
+.chips.looks{margin-bottom:8px}
+.plink{border:0;background:none;color:var(--mute);font-size:13px;text-align:left;padding:2px 0;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plink:hover{color:var(--ink)}
+.linkbtn{border:0;background:none;padding:0;color:var(--acc);font-size:13px;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
 body.picking #view canvas{cursor:crosshair}
 .chips button.on[data-v=glass]{background:#cfe6ff;border-color:#cfe6ff;color:#0b1d2b}
 .chips button.on[data-v=light]{background:#ffd29a;border-color:#ffd29a;color:#2b1806}
@@ -315,10 +332,39 @@ body.picking #view canvas{cursor:crosshair}
       <section class="sec">
         <header><h3>Objects</h3><span class="note" id="objCount" style="margin:0"></span></header>
         <div class="objs" id="objList"></div>
-        <p class="note">Set a mesh with UVs to <b style="color:var(--acc);font-weight:600">LED Main</b> or <b style="color:var(--live);font-weight:600">LED Live</b> to play clips, to <b style="color:#cfe6ff;font-weight:600">Glass</b>, or to <b style="color:#ffd29a;font-weight:600">Light</b> to make it glow with a preset. You can also click a mesh in the 3D view.</p>
+        <p class="note">Objects show their own <b style="color:#e8c99a;font-weight:600">Material</b>. Set a mesh with UVs to <b style="color:var(--acc);font-weight:600">LED Main</b> or <b style="color:var(--live);font-weight:600">LED Live</b> to play clips, or to <b style="color:#ffd29a;font-weight:600">Light</b> to make it glow with a preset. You can also click a mesh in the 3D view.</p>
+      </section>
+      <section class="sec" id="secMats">
+        <header><h3>Materials</h3><span class="note" id="matCount" style="margin:0"></span></header>
+        <input type="search" class="find" id="matFind" placeholder="Find a material" aria-label="Find a material" hidden>
+        <div class="objs" id="matList"></div>
+        <div class="med" id="matEd" hidden>
+          <div class="med-h"><span class="mth" id="meThumb"></span><div class="med-t"><b id="meName"></b><small id="meInfo"></small></div><button class="ib sm" id="meClose" aria-label="Close the material editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+          <div class="chips looks" id="meLook" aria-label="Look">
+            <button data-v="original"><i style="background:conic-gradient(#d9b27c,#6f86a3,#a2687e,#d9b27c)"></i>Original</button>
+            <button data-v="glossy"><i style="background:radial-gradient(circle at 34% 30%,#fff 0 14%,#4a4e5a 38%,#0d0e11)"></i>Glossy</button>
+            <button data-v="satin"><i style="background:radial-gradient(circle at 36% 32%,#9a9ca4,#3b3d44 70%)"></i>Satin</button>
+            <button data-v="matte"><i style="background:#4a4a50"></i>Matte</button>
+            <button data-v="metal"><i style="background:linear-gradient(135deg,#d4d7dc,#6b7079 55%,#a9adb4)"></i>Metal</button>
+            <button data-v="chrome"><i style="background:linear-gradient(160deg,#fff,#5d636c 48%,#fff 52%,#9aa0a8)"></i>Chrome</button>
+            <button data-v="glass"><i style="background:rgba(200,228,255,.18);box-shadow:inset 0 0 0 1.5px #cfe6ff"></i>Glass</button>
+            <button data-v="velvet"><i style="background:radial-gradient(circle at 50% 50%,#5a1426 30%,#c0607e)"></i>Velvet</button>
+            <button data-v="color"><i style="background:#e0533d"></i>Color</button>
+            <button data-v="glow"><i style="background:#ffe2b0;box-shadow:0 0 7px #ffb35a"></i>Glow</button>
+          </div>
+          <div class="row"><span>Color</span><span class="colors"><input type="color" data-mk="color" aria-label="Material color"></span><span></span></div>
+          <label class="row tg" data-mshow="map"><span>Color texture</span><span class="sw"><input type="checkbox" data-mk="tex"><i></i></span></label>
+          <label class="row" data-mshow="rough"><span>Roughness</span><input type="range" data-mk="rough" min="0" max="1" step="0.01" data-f="p"><output></output></label>
+          <label class="row" data-mshow="glass"><span>Clarity</span><input type="range" data-mk="clarity" min="0.05" max="1" step="0.01" data-f="p"><output></output></label>
+          <label class="row" data-mshow="glow"><span>Glow</span><input type="range" data-mk="glow" min="0" max="12" step="0.05" data-f="x"><output></output></label>
+          <label class="row" data-mshow="bump"><span>Bump</span><input type="range" data-mk="bump" min="0" max="3" step="0.01" data-f="x"><output></output></label>
+          <label class="row" data-mshow="reflect"><span>Reflections</span><input type="range" data-mk="reflect" min="0" max="3" step="0.01" data-f="x"><output></output></label>
+          <div class="btns"><button class="btn" id="meAll">Use this look on all</button><button class="btn" id="meReset">Reset</button></div>
+        </div>
+        <p class="note" id="matNote"></p>
       </section>
       <section class="sec">
-        <header><h3>Stage material</h3></header>
+        <header><h3>Stage finish</h3></header>
         <div class="field"><div class="chips" data-k="stage.preset">
           <button data-v="gunmetal"><i style="background:#3a3d44"></i>Gunmetal</button>
           <button data-v="chrome"><i style="background:linear-gradient(135deg,#fff,#7d838c)"></i>Chrome</button>
@@ -331,6 +377,7 @@ body.picking #view canvas{cursor:crosshair}
         <label class="row"><span>Metallic</span><input type="range" data-k="stage.metal" min="0" max="1" step="0.01" data-f="p"><output></output></label>
         <label class="row"><span>Roughness</span><input type="range" data-k="stage.rough" min="0.02" max="1" step="0.01" data-f="p"><output></output></label>
         <label class="row"><span>Reflections</span><input type="range" data-k="stage.reflect" min="0" max="2" step="0.01" data-f="x"><output></output></label>
+        <p class="note">One shared finish for every object set to Stage finish, such as the demo stage or untextured parts.</p>
       </section>
       <section class="sec">
         <header><h3>Glass material</h3></header>
@@ -338,7 +385,7 @@ body.picking #view canvas{cursor:crosshair}
         <label class="row"><span>Clarity</span><input type="range" data-k="glass.clarity" min="0" max="1" step="0.01" data-f="p"><output></output></label>
         <label class="row"><span>Frost</span><input type="range" data-k="glass.frost" min="0" max="0.6" step="0.01" data-f="p"><output></output></label>
         <label class="row"><span>Reflections</span><input type="range" data-k="glass.reflect" min="0" max="3" step="0.01" data-f="x"><output></output></label>
-        <p class="note">Set meshes to Glass in Objects. Glass shows what is behind it and reflects the stage. Turn on Live reflections in Look so the LED screens show up in it.</p>
+        <p class="note">For objects set to Glass in Objects. To make one material glass, pick the Glass look in Materials. Turn on Live reflections in Look so the LED screens show up in it.</p>
       </section>
       <section class="sec">
         <header><h3>LED screens</h3></header>
@@ -523,7 +570,7 @@ body.picking #view canvas{cursor:crosshair}
   <p class="dz-note">A .glb loads as the stage and a .led opens a saved scene, wherever you drop it.</p>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
-<div id="pick" class="glass" hidden><b id="pickName"></b><div class="chips" id="pickRoles"><button data-v="main">LED Main</button><button data-v="live">LED Live</button><button data-v="stage">Stage</button><button data-v="glass">Glass</button><button data-v="light">Light</button><button data-v="keep">Original</button></div></div>
+<div id="pick" class="glass" hidden><b id="pickName"></b><div class="chips" id="pickRoles"><button data-v="main">LED Main</button><button data-v="live">LED Live</button><button data-v="keep">Material</button><button data-v="stage">Stage finish</button><button data-v="glass">Glass</button><button data-v="light">Light</button></div><button class="plink" id="pickMat" hidden></button></div>
 <button class="btn" id="showUI">Show interface</button>
 <div id="shot" class="ovl" hidden><div class="card glass">
   <h2>Snapshot</h2>
@@ -535,13 +582,13 @@ body.picking #view canvas{cursor:crosshair}
   <h2>Quick guide</h2>
   <ul>
     <li><b>Move around.</b> Left-drag orbits, right-drag (or two fingers) pans, scroll or pinch zooms.</li>
-    <li><b>Your stage.</b> Drop a .glb anywhere. Meshes named with “LED” or “screen” become LED Main; names that also say “live”, “IMAG”, “cam” or “side” become LED Live. Change any mesh in Stage → Objects, or click it in the view.</li>
+    <li><b>Your stage.</b> Drop a .glb anywhere. Meshes named with “LED” or “screen” become LED Main; names that also say “live”, “IMAG”, “cam” or “side” become LED Live. Everything else keeps its own material. Change any mesh in Stage → Objects, or click it in the view.</li>
     <li><b>Two feeds.</b> Pick Main or Live in the dock, then add images or MP4 / WebM videos. Each channel crossfades between its own clips. Drop files on the left half of the window for Main, the right half for Live.</li>
     <li><b>Scene files.</b> Save writes one .LED file with the model, all clips, rig, look and camera. Anyone can open it here, or link it as <kbd>?scene=show.led</kbd> on your own server.</li>
     <li><b>Fixtures.</b> In Rig, add as many beam, laser or pyro arrays as you like, each with its own layout, preset, colors and timing. Select one and drag the gizmo, or type exact positions. Attach an array to the truss, stage edge, towers or LED so it follows them.</li>
     <li><b>Pyro.</b> Flame, smoke, sparks or confetti, fired together, as a chase, on the beat, at random, continuously or only when you press Fire. <kbd>P</kbd> fires every pyro array.</li>
     <li><b>Light meshes.</b> Add a Light mesh in Rig and click objects in the view, or set any object to Light in Stage → Objects. It glows with presets like random flicker, chase, sweep or on the beat.</li>
-    <li><b>Glass.</b> Set objects to Glass in Stage → Objects. With Live reflections on, metal and glass reflect your LED content.</li>
+    <li><b>Materials.</b> Your GLB keeps every texture. In Stage → Materials, turn any material Glossy, Satin, Matte, Metal, Chrome, Glass, Velvet, a solid Color or Glow, or click an object and use its Material link. With Live reflections on, glossy, metal and glass reflect your LED content.</li>
     <li><b>Video codecs.</b> Browsers play H.264 MP4 and VP9 / AV1 WebM. ProRes, HAP and DXV files need converting first.</li>
     <li><b>Orientation.</b> The audience faces the stage from +Z. Use Rotate 90° if your model faces another way.</li>
   </ul>

@@ -9,6 +9,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -696,7 +698,7 @@ function captureEnv() {
   const hidden = [];
   const hide = o => { if (o && o.visible) { o.visible = false; hidden.push(o); } };
   hide(crowdMesh);
-  for (const r of meshRecs) if (r.role === 'glass') hide(r.mesh);
+  for (const r of meshRecs) if ([].concat(r.mesh.material).some(m => m?.transmission > 0)) hide(r.mesh);
   for (const rt of RT.values()) hide(rt.pmesh);
   envCam.update(renderer, scene);
   for (const o of hidden) o.visible = true;
@@ -726,7 +728,7 @@ const avgPx = new Uint8Array(4);
 const stageRoot = new THREE.Group(); scene.add(stageRoot);
 let modelPivot = null, modelRoot = null, meshRecs = [], selIdx = -1, userScale = 1;
 const F = { kind: 'demo', name: 'Demo stage', w: 20, front: 0, back: -9, h: 8.8, deckH: 1.2, receivers: [], exclude: [], hasLed: false, ledMain: { c: new V3(0, 5, -7), s: new V3(16, 7, 1) }, ledTop: 9, glbBlob: null };
-const ROLE_LABEL = { main: 'LED Main', live: 'LED Live', stage: 'Stage', glass: 'Glass', light: 'Light', keep: 'Original' };
+const ROLE_LABEL = { keep: 'Material', main: 'LED Main', live: 'LED Live', stage: 'Stage finish', glass: 'Glass', light: 'Light' };
 
 function remapUV(geo, [u0, u1], [vTop, vBot]) {
   const uv = geo.attributes.uv;
@@ -740,16 +742,21 @@ function curvedPlane(w, h, R, segs, ur, vr) {
   return ur ? remapUV(g, ur, vr) : g;
 }
 const roleMat = role => role === 'main' ? CH.main.mat : role === 'live' ? CH.live.mat : role === 'stage' ? stageMat : role === 'glass' ? glassMat : null;
-function registerMesh(mesh, name, role) { const rec = { mesh, name, role, orig: mesh.material }; meshRecs.push(rec); applyRole(rec); return rec; }
-function applyRole(rec) { rec.mesh.material = rec.role === 'light' ? (rec.lmat || stageMat) : roleMat(rec.role) || rec.orig; }
+function registerMesh(mesh, name, role, mr = null) { const rec = { mesh, name, role, orig: mesh.material, mr }; meshRecs.push(rec); if (mr) for (const x of [].concat(mr)) x.recs.push(rec); applyRole(rec); return rec; }
+// 'keep' shows the mesh's own (converted) material; the other roles swap in a shared material.
+const ownMat = rec => rec.mr ? (Array.isArray(rec.mr) ? rec.mr.map(x => x.mat) : rec.mr.mat) : rec.orig;
+function applyRole(rec) { rec.mesh.material = rec.role === 'light' ? (rec.lmat || stageMat) : roleMat(rec.role) || ownMat(rec); }
+const homeRole = rec => rec.prevRole && rec.prevRole !== 'light' ? rec.prevRole : rec.mr ? 'keep' : 'stage';
+function unLight(rec) { rec.role = homeRole(rec); rec.lgid = null; rec.lmat = null; applyRole(rec); }
 function clearStage() {
   if (modelPivot) {
     stageRoot.remove(modelPivot);
     const keep = new Set([stageMat, glassMat, CH.main.mat, CH.live.mat, flashMat]);
     modelPivot.traverse(o => { if (o.isMesh) o.geometry?.dispose(); });
     for (const r of meshRecs) for (const m of [].concat(r.orig)) if (m && !keep.has(m)) { for (const k in m) if (m[k] && m[k].isTexture) m[k].dispose(); m.dispose(); }
+    for (const mr of matRecs) mr.mat?.dispose();
   }
-  modelPivot = modelRoot = null; meshRecs = []; selIdx = -1; hidePick();
+  modelPivot = modelRoot = null; meshRecs = []; matRecs = []; selMat = -1; selIdx = -1; hidePick();
 }
 
 function buildDemoStage() {
@@ -785,22 +792,36 @@ const isLedName = s => /(?:LED|Led|Screens?|SCREENS?|Display|DISPLAY|Video|VIDEO
 const isLiveName = s => /(^|[^a-z])(live|imag|cam|camera|side)(?![a-z])/i.test(s) || /(Live|LIVE|IMAG|Cam|CAM|Side|SIDE)(?![a-z])/.test(s);
 const gltfLoader = new GLTFLoader();
 try { const d = new DRACOLoader(); d.setDecoderPath(new URL('assets/draco/', document.baseURI).href); gltfLoader.setDRACOLoader(d); } catch (e) { /* Draco optional */ }
+// GPU-compressed KTX2/Basis textures stay compressed in video memory (transcoder loads only when a file uses them).
+try { gltfLoader.setKTX2Loader(new KTX2Loader().setTranscoderPath(new URL('assets/basis/', document.baseURI).href).detectSupport(renderer)); } catch (e) { /* KTX2 optional */ }
+gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 
+async function parseModel(data) {
+  const gltf = await new Promise((res, rej) => gltfLoader.parse(data, '', res, rej));
+  // Sharp textures at grazing angles (floors, decks, risers).
+  const seen = new Set();
+  gltf.scene.traverse(o => { if (o.isMesh) for (const m of [].concat(o.material || [])) for (const k of TEX_KEYS) { const t = m[k]; if (t?.isTexture && !seen.has(t)) { seen.add(t); t.anisotropy = maxAniso; } } });
+  // Compile every shader the model needs in parallel (KHR_parallel_shader_compile) before it appears, so the first frames don't stall.
+  await Promise.race([renderer.compileAsync(gltf.scene, camera, scene).catch(() => {}), wait(10000)]);
+  return gltf;
+}
 async function loadModel(file) {
-  toast(`Loading ${file.name}…`, 60000);
+  busy('Loading model', file.name);
   try {
     const isText = file.name.toLowerCase().endsWith('.gltf');
     const data = isText ? await file.text() : await file.arrayBuffer();
-    const gltf = await new Promise((res, rej) => gltfLoader.parse(data, '', res, rej));
+    busy('Loading model', `Decoding meshes and textures in ${file.name}`);
+    const gltf = await parseModel(data);
+    busyDone();
     useModel(gltf.scene, file.name.replace(/\.(glb|gltf)$/i, ''), isText ? null : file);
   } catch (err) {
-    console.error(err);
+    busyDone(); console.error(err);
     const msg = String(err?.message || err);
-    toast(/draco/i.test(msg) ? `${file.name} uses Draco compression and the decoder couldn't start here. Export it without compression.` : /external|uri|fetch/i.test(msg) ? `${file.name} points to separate files. Export a single .glb instead.` : `Couldn't load ${file.name}: ${msg.slice(0, 120)}`, 7000);
+    toast(/draco/i.test(msg) ? `${file.name} uses Draco compression and the decoder couldn't start here. Export it without compression.` : /ktx2|basis/i.test(msg) ? `${file.name} uses KTX2 textures and the decoder couldn't start here. Export it with PNG or JPEG textures.` : /meshopt/i.test(msg) ? `${file.name} uses meshopt compression that couldn't be decoded. Export it without compression.` : /external|uri|fetch/i.test(msg) ? `${file.name} points to separate files. Export a single .glb instead.` : `Couldn't load ${file.name}: ${msg.slice(0, 120)}`, 7000);
   }
 }
 async function loadModelBlob(blob, name, restore) {
-  const gltf = await new Promise(async (res, rej) => { try { gltfLoader.parse(await blob.arrayBuffer(), '', res, rej); } catch (e) { rej(e); } });
+  const gltf = await parseModel(await blob.arrayBuffer());
   useModel(gltf.scene, name, blob, restore);
 }
 function useModel(root, name, srcBlob, restore = null) {
@@ -814,20 +835,23 @@ function useModel(root, name, srcBlob, restore = null) {
     const size = new THREE.Box3().setFromObject(root).getSize(new V3());
     if (Math.max(size.x, size.y, size.z) > 300) { root.scale.multiplyScalar(0.01); autoCm = true; }
   }
-  let n = 0; const counts = { main: 0, live: 0, noUv: 0 };
+  let n = 0; const counts = { main: 0, live: 0, noUv: 0 }, bySrc = new Map();
+  const recFor = m => { let mr = bySrc.get(m); if (!mr) { mr = newMatRec(m); bySrc.set(m, mr); matRecs.push(mr); } return mr; };
   root.traverse(o => {
     if (!o.isMesh) return;
     n++;
     const mats = [].concat(o.material || []);
+    const mrs = mats.map(recFor);
     const nm = o.name || mats[0]?.name || `Mesh ${n}`;
     const label = `${o.name} ${o.parent?.name || ''} ${mats.map(m => m.name).join(' ')}`;
     const hasUv = !!o.geometry.attributes.uv;
-    let role = 'stage';
+    // Meshes keep their own material; only untextured default materials ("Material", plain grey) get the Stage finish.
+    let role = mrs.length && mrs.every(x => x.plain) ? 'stage' : 'keep';
     if (isLedName(label) || /(^|[^a-z])live(?![a-z])/i.test(label) || /(Live|LIVE)(?![a-z])/.test(label)) {
       if (!hasUv) counts.noUv++;
       else { role = isLiveName(label) ? 'live' : 'main'; counts[role]++; }
     }
-    registerMesh(o, nm, role);
+    registerMesh(o, nm, role, Array.isArray(o.material) ? mrs : mrs[0] || null);
   });
   Object.assign(F, { kind: 'glb', name, receivers: [], exclude: [] });
   normalizeModel();
@@ -837,7 +861,7 @@ function useModel(root, name, srcBlob, restore = null) {
   goCam('front');
   setTab('stage');
   if (!counts.main && !counts.live) toast(`Loaded ${name}. No LED meshes found by name: click a screen in the view and set it to LED Main or LED Live.`, 7000);
-  else toast(`Loaded ${name}: ${counts.main} LED Main, ${counts.live} LED Live${counts.noUv ? `, ${counts.noUv} LED-named without UVs kept as stage` : ''}${autoCm ? ', scaled from centimetres' : ''}.`, 6000);
+  else toast(`Loaded ${name}: ${counts.main} LED Main, ${counts.live} LED Live, ${matRecs.length} material${matRecs.length === 1 ? '' : 's'} with their textures${counts.noUv ? `, ${counts.noUv} LED-named without UVs kept as objects` : ''}${autoCm ? ', scaled from centimetres' : ''}.`, 6000);
 }
 function normalizeModel() {
   const p = modelPivot; p.position.set(0, 0, 0); p.scale.setScalar(userScale); p.updateMatrixWorld(true);
@@ -871,7 +895,130 @@ function computeLed() {
     fogPass.march.material.uniforms.uLedPos.value.set(c.x, c.y, prim.box.max.z + 1.5);
   }
 }
-function afterStageChange() { computeLed(); buildTruss(); ensureGroups(); refreshAnchors(); rebuildAllGroups(); buildCrowd(); renderObjects(); updateModelInfo(); syncAll(); renderDock(); }
+function afterStageChange() { computeLed(); buildTruss(); ensureGroups(); refreshAnchors(); rebuildAllGroups(); buildCrowd(); renderObjects(); renderMats(); syncMatEditor(); updateModelInfo(); syncAll(); renderDock(); }
+
+/* ================= imported materials ================= */
+// Every material in an imported GLB keeps its textures. A look rebuilds it as a physically based
+// MeshPhysicalMaterial (clearcoat, sheen, transmission) on top of the same texture objects, so nothing is decoded
+// or uploaded twice. Meshes that share a material share one converted material, and materials with the same
+// features share one compiled shader program. "Original" is the exported material as it is.
+const LOOKS = {
+  original: { label: 'Original' },
+  glossy: { label: 'Glossy', rough: 0.2, metal: 0, coat: 1 },
+  satin: { label: 'Satin', rough: 0.45, metal: 0 },
+  matte: { label: 'Matte', rough: 0.95, metal: 0, spec: 0.3 },
+  metal: { label: 'Metal', rough: 0.32, metal: 1 },
+  chrome: { label: 'Chrome', rough: 0.04, metal: 1 },
+  glass: { label: 'Glass', rough: 0.04, metal: 0 },
+  velvet: { label: 'Velvet', rough: 0.85, metal: 0 },
+  color: { label: 'Color', rough: 0.4, metal: 0, coat: 0.3 },
+  glow: { label: 'Glow', rough: 0.6, metal: 0 }
+};
+let matRecs = [], selMat = -1;
+const TEX_KEYS = ['map', 'normalMap', 'bumpMap', 'aoMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap', 'lightMap', 'clearcoatMap', 'clearcoatNormalMap', 'clearcoatRoughnessMap', 'sheenColorMap', 'sheenRoughnessMap', 'transmissionMap', 'thicknessMap', 'specularIntensityMap', 'specularColorMap', 'iridescenceMap', 'iridescenceThicknessMap', 'anisotropyMap'];
+const texCount = m => new Set(TEX_KEYS.map(k => m[k]).filter(t => t?.isTexture)).size;
+const hexOf = c => '#' + c.getHexString();
+const r2 = v => Math.round(v * 100) / 100;
+const WHITE = new THREE.Color(1, 1, 1);
+// Untextured default materials ("Material", "Material.001", unnamed grey…) carry no design intent.
+function isPlainMat(m) {
+  if (texCount(m) || m.transmission > 0 || (m.emissive && m.emissive.getHex() !== 0)) return false;
+  const c = m.color; if (!c) return true;
+  if (Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b) > 0.04) return false;
+  return /^(|material|mat|default|default[ _-]?material|none|lambert\d*|blinn\d*|phong\d*|standard[ _-]?surface\d*|initialshadinggroup|white|gr[ae]y)([ ._-]*\d+)?$/i.test((m.name || '').trim());
+}
+function matDefaults(mr) {
+  const s = mr.src;
+  return { look: 'original', color: s.color ? hexOf(s.color) : '#ffffff', tex: true, rough: r2(s.roughness ?? 0.6), bump: 1, glow: 2, clarity: 0.9, reflect: r2(s.envMapIntensity ?? 1) };
+}
+function newMatRec(src) {
+  const mr = { src, name: src.name || `Material ${matRecs.length + 1}`, recs: [], mat: null, thumb: null, avg: null,
+    hasMap: !!src.map, hasBump: !!(src.normalMap || src.bumpMap), unlit: !src.isMeshStandardMaterial, plain: isPlainMat(src), tex: texCount(src) };
+  mr.st = matDefaults(mr); buildLook(mr);
+  return mr;
+}
+function buildLook(mr) {
+  const s = mr.src, st = mr.st, L = LOOKS[st.look] || LOOKS.original, old = mr.mat;
+  let m;
+  if (st.look === 'original') { m = s.clone(); if (!st.tex) m.map = null; }
+  else {
+    m = new THREE.MeshPhysicalMaterial();
+    for (const k of ['normalMap', 'bumpMap', 'aoMap', 'alphaMap', 'lightMap']) if (s[k]) m[k] = s[k];
+    for (const k of ['aoMapIntensity', 'lightMapIntensity', 'bumpScale', 'normalMapType', 'opacity', 'transparent', 'alphaTest', 'alphaHash', 'side', 'vertexColors', 'flatShading', 'depthWrite', 'blending']) if (s[k] !== undefined) m[k] = s[k];
+    if (s.normalScale) m.normalScale.copy(s.normalScale);
+    m.map = st.tex ? s.map || null : null;
+    if (s.emissive && st.look !== 'glow') { m.emissive.copy(s.emissive); m.emissiveIntensity = s.emissiveIntensity ?? 1; m.emissiveMap = s.emissiveMap || null; }
+    m.metalness = L.metal;
+    if (L.coat) { m.clearcoat = L.coat; m.clearcoatRoughness = 0.04; }
+    if (L.spec != null) m.specularIntensity = L.spec;
+    if (st.look === 'glass') { m.thickness = 0.1; m.ior = 1.5; m.transparent = false; m.depthWrite = true; }
+    if (st.look === 'velvet') { m.sheen = 1; m.sheenRoughness = 0.4; }
+    if (st.look === 'glow') m.emissiveMap = (st.tex ? s.emissiveMap || s.map : s.emissiveMap) || null;
+  }
+  m.name = s.name; mr.mat = m; applyLookParams(mr);
+  for (const r of mr.recs) if (r.role === 'keep') applyRole(r);
+  if (old) old.dispose();
+}
+// Slider-level changes: uniforms only, no shader recompile.
+function applyLookParams(mr) {
+  const m = mr.mat, s = mr.src, st = mr.st;
+  if (m.color) m.color.set(st.color);
+  if ('roughness' in m) m.roughness = st.rough;
+  if ('envMapIntensity' in m) m.envMapIntensity = st.reflect;
+  if (m.normalScale && s.normalScale) m.normalScale.copy(s.normalScale).multiplyScalar(st.bump);
+  if (m.bumpMap) m.bumpScale = (s.bumpScale ?? 1) * st.bump;
+  if (st.look === 'glass') m.transmission = st.clarity;
+  if (st.look === 'velvet') m.sheenColor.set(st.color).lerp(WHITE, 0.45);
+  if (st.look === 'glow') { m.emissive.set(st.color); m.emissiveIntensity = st.glow; }
+}
+function setLook(mr, look) {
+  const st = mr.st, prev = st.look, d = matDefaults(mr);
+  if (!LOOKS[look]) return;
+  st.look = look;
+  st.rough = look === 'original' ? d.rough : LOOKS[look].rough;
+  if (look === 'color') { st.tex = false; if (mr.hasMap) { matThumb(mr); st.color = mr.avg; } }
+  else if (prev === 'color') { st.tex = true; st.color = d.color; }
+  buildLook(mr);
+}
+function resetMat(mr) { mr.st = matDefaults(mr); buildLook(mr); }
+// Editing a material shows it: meshes on the shared Stage finish switch back to their own material.
+function showOwn(mrs) {
+  let n = 0;
+  for (const mr of [].concat(mrs)) for (const r of mr.recs) if (r.role === 'stage') { r.role = 'keep'; applyRole(r); n++; }
+  if (n) renderObjects();
+  return n;
+}
+const drawable = img => !!img && ((typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) || img instanceof HTMLImageElement || img instanceof HTMLCanvasElement || (typeof OffscreenCanvas !== 'undefined' && img instanceof OffscreenCanvas));
+// A small swatch of the base texture tinted by the material color; also gives the average color for the Color look.
+function matThumb(mr) {
+  if (mr.thumb) return mr.thumb;
+  const N = 44, c = document.createElement('canvas'); c.width = c.height = N;
+  const g = c.getContext('2d', { willReadFrequently: true }), s = mr.src, col = s.color ? hexOf(s.color) : '#ffffff', img = s.map?.image;
+  let drew = false;
+  g.fillStyle = '#1a181d'; g.fillRect(0, 0, N, N);
+  if (drawable(img)) try { g.drawImage(img, 0, 0, N, N); drew = true; } catch (e) { /* not drawable */ }
+  g.globalCompositeOperation = drew ? 'multiply' : 'source-over'; g.fillStyle = col; g.fillRect(0, 0, N, N); g.globalCompositeOperation = 'source-over';
+  const d = g.getImageData(0, 0, N, N).data; let r = 0, gg = 0, b = 0;
+  for (let i = 0; i < d.length; i += 4) { r += d[i]; gg += d[i + 1]; b += d[i + 2]; }
+  const k = d.length / 4; mr.avg = '#' + [r, gg, b].map(v => Math.round(v / k).toString(16).padStart(2, '0')).join('');
+  mr.thumb = c.toDataURL('image/png');
+  return mr.thumb;
+}
+const matSave = () => matRecs.map((mr, i) => ({ i, name: mr.name, ...mr.st }));
+function restoreMats(list) {
+  const used = new Set();
+  for (const e of list || []) {
+    let mr = matRecs[e.i];
+    if (!mr || mr.name !== e.name || used.has(mr)) mr = matRecs.find(m => m.name === e.name && !used.has(m));
+    if (!mr) continue;
+    used.add(mr);
+    const d = matDefaults(mr);
+    for (const k of Object.keys(d)) if (typeof e[k] === typeof d[k]) mr.st[k] = e[k];
+    if (!LOOKS[mr.st.look]) mr.st.look = 'original';
+    buildLook(mr);
+  }
+  renderMats(); syncMatEditor();
+}
 
 /* ================= truss ================= */
 const trussGroup = new THREE.Group(); scene.add(trussGroup);
@@ -1147,6 +1294,7 @@ function buildGroup(g) {
     rt.lmats = rt.recs.map((rec, k) => {
       const mat = new THREE.ShaderMaterial({ uniforms: { ...rt.lu, uIdx: { value: k } }, vertexShader: LIGHT_VERT, fragmentShader: LIGHT_FRAG, side: THREE.DoubleSide });
       if (rec.role === 'light' && rec.lgid && rec.lgid !== g.id) { const og = (S.groups || []).find(x => x.id === rec.lgid); if (og) og.members = og.members.filter(m => meshRecs[m.i] !== rec); }
+      if (rec.role !== 'light') rec.prevRole = rec.role;
       rec.role = 'light'; rec.lgid = g.id; rec.lmat = mat; applyRole(rec);
       return mat;
     });
@@ -1236,7 +1384,7 @@ function rebuildAllGroups() {
   for (const id of [...RT.keys()]) destroyGroup(id);
   ensureGroups();
   for (const g of S.groups) buildGroup(g);
-  for (const r of meshRecs) if (r.role === 'light' && !RT.has(r.lgid)) { r.role = 'stage'; r.lgid = null; r.lmat = null; applyRole(r); }
+  for (const r of meshRecs) if (r.role === 'light' && !RT.has(r.lgid)) unLight(r);
   if (selGid && !selGroup()) selectGroup(null); else syncSelection();
   renderGroupList();
 }
@@ -1405,7 +1553,7 @@ function addToLight(rec, g = lightTargetGroup()) {
 }
 function removeFromLight(rec, quiet = false) {
   const g = (S.groups || []).find(x => x.id === rec.lgid);
-  rec.role = 'stage'; rec.lgid = null; rec.lmat = null; applyRole(rec);
+  unLight(rec);
   if (g) { g.members = g.members.filter(m => meshRecs[m.i] !== rec); buildGroup(g); }
   if (!quiet) { renderGroupList(); if (g && g.id === selGid) syncGroupEditor(); save(); }
 }
@@ -1497,7 +1645,7 @@ function duplicateGroup() {
 function deleteGroup() {
   const g = selGroup(); if (!g) return;
   const i = S.groups.indexOf(g); lastDeleted = { g, i };
-  if (g.type === 'light') for (const r of meshRecs) if (r.lgid === g.id) { r.role = 'stage'; r.lgid = null; r.lmat = null; applyRole(r); }
+  if (g.type === 'light') for (const r of meshRecs) if (r.lgid === g.id) unLight(r);
   S.groups.splice(i, 1); destroyGroup(g.id); selectGroup(null); renderObjects(); save();
   toast(`Deleted ${g.name}. Press Ctrl+Z to bring it back.`, 5000);
 }
@@ -1787,7 +1935,7 @@ function buildSceneJson(entries) {
   const stage = { kind: F.kind, name: F.name, roles: meshRecs.map((r, i) => ({ i, name: r.name, role: r.role })) };
   if (F.kind === 'glb') {
     if (!F.glbBlob) throw new Error('the model was loaded from a .gltf text file; load it as .glb to save it');
-    Object.assign(stage, { file: 'stage.glb', userScale, rotY: modelPivot.rotation.y, rootScale: modelRoot.scale.x });
+    Object.assign(stage, { file: 'stage.glb', userScale, rotY: modelPivot.rotation.y, rootScale: modelRoot.scale.x, materials: matSave() });
     entries.push({ name: 'stage.glb', blob: F.glbBlob });
   }
   const channels = {};
@@ -1865,8 +2013,10 @@ async function openScene(blob, label = 'scene') {
       busy('Opening scene', 'Loading the stage model…');
       const gb = await z.get(base + st.file); if (!gb) throw new Error('stage.glb is missing from the file');
       await loadModelBlob(gb, st.name || 'Stage', st);
+      restoreMats(st.materials);
     } else buildDemoStage();
     restoreRoles(st.roles || []);
+    await Promise.race([renderer.compileAsync(scene, camera).catch(() => {}), wait(10000)]);
     for (const ch of Object.values(CH)) {
       const cs = sc.channels?.[ch.key]; if (!cs) continue;
       clearUserItems(ch); ch.muted = cs.muted !== false;
@@ -1933,7 +2083,7 @@ function applyStage(key) {
   if (key === 'preset' && MAT[st.preset]) { [st.color, st.metal, st.rough] = MAT[st.preset]; syncAll(); }
   else if (['color', 'metal', 'rough'].includes(key) && st.preset !== 'custom') { st.preset = 'custom'; syncAll(); }
   stageMat.color.set(st.color); stageMat.metalness = st.metal; stageMat.roughness = st.rough;
-  scene.environmentIntensity = st.reflect;
+  stageMat.envMapIntensity = st.reflect;
 }
 function applyLed() {
   const L = S.led;
@@ -2146,7 +2296,7 @@ function setRole(i, role) {
   if (rec.role === 'light') removeFromLight(rec);
   if (role === 'light') { const g = addToLight(rec); toast(`${rec.name} now glows as part of ${g.name}. Pick its preset in Rig.`, 5000); }
   else { rec.role = role; applyRole(rec); }
-  afterRoleChange(); showPickRoles();
+  afterRoleChange(); showPickRoles(); renderMats();
 }
 function renderObjects() {
   const list = $('#objList');
@@ -2154,6 +2304,88 @@ function renderObjects() {
   list.innerHTML = meshRecs.map((r, i) => `<div class="obj${i === selIdx ? ' sel' : ''}" data-i="${i}"><span class="dot ${r.role}"></span><span class="nm" title="${esc(r.name)}">${esc(r.name)}</span><select data-i="${i}" aria-label="Role for ${esc(r.name)}">${Object.keys(ROLE_LABEL).map(o => `<option value="${o}"${o === r.role ? ' selected' : ''}>${ROLE_LABEL[o]}</option>`).join('')}</select></div>`).join('');
   const cm = meshRecs.filter(r => r.role === 'main').length, cl = meshRecs.filter(r => r.role === 'live').length;
   $('#objCount').textContent = `${cm} Main · ${cl} Live`;
+}
+/* ---- materials panel ---- */
+function renderMats() {
+  const list = $('#matList'), find = $('#matFind'), q = find.value.trim().toLowerCase();
+  find.hidden = matRecs.length < 9;
+  $('#matCount').textContent = matRecs.length ? `${matRecs.length} · ${matRecs.reduce((a, m) => a + (m.st.look !== 'original' ? 1 : 0), 0)} converted` : '';
+  if (!matRecs.length) list.innerHTML = `<div class="empty">${F.kind === 'glb' ? 'This model has no materials.' : 'Load a GLB to convert its materials. The demo stage uses the Stage finish below.'}</div>`;
+  else list.innerHTML = matRecs.map((mr, i) => q && !mr.name.toLowerCase().includes(q) ? '' :
+    `<div class="obj mat${i === selMat ? ' sel' : ''}" data-m="${i}" role="button" tabindex="0" title="${esc(mr.name)} · ${mr.recs.length} mesh${mr.recs.length === 1 ? '' : 'es'} · ${mr.tex ? `${mr.tex} texture${mr.tex === 1 ? '' : 's'}` : 'no textures'}"><span class="mth" style="background-image:url('${matThumb(mr)}')"></span><span class="nm">${esc(mr.name)}</span><span class="lk${mr.st.look !== 'original' ? ' on' : ''}">${LOOKS[mr.st.look].label}</span></div>`).join('') || '<div class="empty">No material matches.</div>';
+  const nStage = F.kind === 'glb' ? meshRecs.filter(r => r.role === 'stage' && r.mr).length : 0;
+  $('#matNote').innerHTML = !matRecs.length ? '' :
+    `Every texture is kept. A look re-shades the material on top of its textures; Original is the file as exported.${nStage ? ` ${nStage} object${nStage === 1 ? ' uses' : 's use'} the shared Stage finish instead of ${nStage === 1 ? 'its' : 'their'} own material. <button class="linkbtn" id="matUseOwn">Show their materials</button>` : ''}`;
+}
+function syncMatEditor() {
+  const mr = matRecs[selMat], ed = $('#matEd');
+  ed.hidden = !mr; if (!mr) return;
+  const st = mr.st, n = mr.recs.length;
+  $('#meThumb').style.backgroundImage = `url('${matThumb(mr)}')`;
+  $('#meName').textContent = mr.name;
+  $('#meInfo').textContent = `${n} mesh${n === 1 ? '' : 'es'} · ${mr.tex ? `${mr.tex} texture${mr.tex === 1 ? '' : 's'}` : 'no textures'}${mr.unlit ? ' · unlit' : ''}`;
+  $$('#meLook button').forEach(b => b.classList.toggle('on', b.dataset.v === st.look));
+  const lit = st.look !== 'original' || !mr.unlit;
+  const show = { map: mr.hasMap, rough: lit, glass: st.look === 'glass', glow: st.look === 'glow', bump: mr.hasBump && lit, reflect: lit };
+  $$('#matEd [data-mshow]').forEach(el => { el.hidden = !show[el.dataset.mshow]; });
+  for (const el of $$('#matEd [data-mk]')) {
+    const v = st[el.dataset.mk];
+    if (el.type === 'checkbox') el.checked = !!v;
+    else if (el.type === 'color') el.value = v;
+    else { el.value = v; const o = el.parentElement.querySelector('output'); if (o) o.textContent = fmt(+v, el.dataset.f); el.style.setProperty('--p', ((v - el.min) / (el.max - el.min) * 100) + '%'); }
+  }
+}
+function selectMat(i, show = false) {
+  selMat = matRecs[i] ? i : -1;
+  renderMats(); syncMatEditor();
+  const mr = matRecs[selMat]; if (!mr) return;
+  $(`#matList .mat[data-m="${selMat}"]`)?.scrollIntoView({ block: 'nearest' });
+  if (show) for (const r of mr.recs) flash(r);
+}
+let ownToastT = 0;
+function matEdited(mr, relist = true) {
+  const n = showOwn(mr);
+  if (n && performance.now() - ownToastT > 4000) { ownToastT = performance.now(); toast(`${mr.name} now shows on ${n} object${n === 1 ? '' : 's'} that used the Stage finish.`, 4500); }
+  if (relist || n) renderMats();
+  save();
+}
+function bindMatUI() {
+  const list = $('#matList');
+  list.addEventListener('click', e => { const row = e.target.closest('.mat'); if (row) selectMat(+row.dataset.m, true); });
+  list.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('mat')) { e.preventDefault(); selectMat(+e.target.dataset.m, true); } });
+  $('#matFind').addEventListener('input', renderMats);
+  $('#meClose').onclick = () => selectMat(-1);
+  $('#meLook').addEventListener('click', e => {
+    const b = e.target.closest('button[data-v]'), mr = matRecs[selMat]; if (!b || !mr) return;
+    setLook(mr, b.dataset.v); syncMatEditor(); matEdited(mr);
+  });
+  for (const el of $$('#matEd [data-mk]')) el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => {
+    const mr = matRecs[selMat]; if (!mr) return;
+    const k = el.dataset.mk;
+    mr.st[k] = el.type === 'checkbox' ? el.checked : el.type === 'color' ? el.value : +el.value;
+    if (k === 'tex') buildLook(mr); else applyLookParams(mr);
+    if (el.type === 'range') { const o = el.parentElement.querySelector('output'); if (o) o.textContent = fmt(+el.value, el.dataset.f); el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min) * 100) + '%'); }
+    matEdited(mr, k === 'tex' || k === 'color');
+  });
+  $('#meReset').onclick = () => { const mr = matRecs[selMat]; if (!mr) return; resetMat(mr); syncMatEditor(); renderMats(); save(); };
+  $('#meAll').onclick = () => {
+    const from = matRecs[selMat]; if (!from) return;
+    const f = from.st;
+    for (const mr of matRecs) if (mr !== from) {
+      setLook(mr, f.look);
+      if (f.look !== 'original') Object.assign(mr.st, { rough: f.rough, clarity: f.clarity, glow: f.glow });
+      mr.st.reflect = f.reflect; applyLookParams(mr);
+    }
+    const n = showOwn(matRecs);
+    renderMats(); save();
+    toast(`${LOOKS[f.look].label} on all ${matRecs.length} materials${n ? `, ${n} object${n === 1 ? '' : 's'} switched from the Stage finish` : ''}. Textures are kept.`, 5000);
+  };
+  $('#matNote').addEventListener('click', e => { if (e.target.id === 'matUseOwn') { const n = showOwn(matRecs); renderMats(); save(); toast(`${n} object${n === 1 ? '' : 's'} now show${n === 1 ? 's' : ''} ${n === 1 ? 'its' : 'their'} own material`); } });
+  $('#pickMat').onclick = () => {
+    const rec = meshRecs[selIdx], mr = rec && [].concat(rec.mr || [])[0]; if (!mr) return;
+    hidePick(); setTab('stage'); selectMat(matRecs.indexOf(mr));
+    requestAnimationFrame(() => $('#secMats').scrollIntoView({ block: 'start', behavior: 'smooth' }));
+  };
 }
 function updateModelInfo() {
   $('#modelKind').textContent = F.kind === 'glb' ? 'Your model' : 'Demo stage';
@@ -2242,7 +2474,13 @@ function showPick(x, y) {
   const w = p.offsetWidth, h = p.offsetHeight;
   p.style.left = clamp(x + 14, 8, innerWidth - w - 8) + 'px'; p.style.top = clamp(y + 14, 8, innerHeight - h - 8) + 'px';
 }
-function showPickRoles() { const rec = meshRecs[selIdx]; if (rec) $$('#pickRoles button').forEach(b => b.classList.toggle('on', b.dataset.v === rec.role)); }
+function showPickRoles() {
+  const rec = meshRecs[selIdx]; if (!rec) return;
+  $$('#pickRoles button').forEach(b => b.classList.toggle('on', b.dataset.v === rec.role));
+  const mr = [].concat(rec.mr || [])[0], pm = $('#pickMat');
+  pm.hidden = !mr;
+  if (mr) pm.textContent = `Material: ${mr.name} · ${LOOKS[mr.st.look].label} ›`;
+}
 function hidePick() { const p = $('#pick'); if (p) p.hidden = true; }
 
 /* ================= camera views ================= */
@@ -2376,7 +2614,7 @@ async function init() {
   applyAll();
   buildDemoStage();
   setEnvMode(); captureEnv();
-  bindUI(); syncAll();
+  bindUI(); bindMatUI(); syncAll();
   activate(CH.main, CH.main.items[0], true);
   activate(CH.live, CH.live.items[0], true);
   setChannel('main');
@@ -2390,5 +2628,5 @@ async function init() {
     catch (e) { busyDone(); toast(`Couldn't load ${sceneUrl}: ${e.message}`, 8000); }
   }
 }
-if (new URLSearchParams(location.search).has('debug')) window.__dbg = { S, CH, F, camera, controls, composer, fogPass, bloomPass, goCam, meshRecs: () => meshRecs, THREE, openScene, buildSceneJson, writeZip, readZip, RT, tc, proxy, selectGroup, selGroup, setGizmoMode, addGroup, fireAllPyro, addToLight, setLightPick, glassMat, envRT, captureEnv };
+if (new URLSearchParams(location.search).has('debug')) window.__dbg = { S, CH, F, camera, controls, composer, fogPass, bloomPass, goCam, meshRecs: () => meshRecs, THREE, openScene, buildSceneJson, writeZip, readZip, RT, tc, proxy, selectGroup, selGroup, setGizmoMode, addGroup, fireAllPyro, addToLight, setLightPick, glassMat, envRT, captureEnv, matRecs: () => matRecs, setLook, selectMat, buildLook, applyLookParams, setRole };
 init();

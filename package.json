@@ -1,11 +1,11 @@
 {
   "name": "led-stage-preview",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "Browser previz for LED stage visuals: GLB stages, Main/Live LED feeds, beams, lasers, truss, volumetric fog and a cheering crowd. Saves whole scenes as .LED files.",
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.js --bundle --format=esm --minify --target=es2020 --legal-comments=none --outfile=assets/app.js && node scripts/copy-draco.mjs",
+    "build": "esbuild src/main.js --bundle --format=esm --minify --target=es2020 --legal-comments=none --outfile=assets/app.js && node scripts/copy-decoders.mjs",
     "dev": "esbuild src/main.js --bundle --format=esm --sourcemap --target=es2020 --outfile=assets/app.js --watch",
     "serve": "npx --yes serve ."
   },

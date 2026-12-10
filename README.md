@@ -1,6 +1,6 @@
 # LED Stage Preview
 
-Preview LED content on a 3D stage in the browser. Load a GLB stage, put images or videos on two LED feeds (**Main** and **Live**), add truss, beam and laser arrays, pyro (flame, smoke, sparks, confetti), glowing light meshes, glass, volumetric fog and a cheering crowd, then save everything as one `.LED` file that anyone can open.
+Preview LED content on a 3D stage in the browser. Load a GLB stage, put images or videos on two LED feeds (**Main** and **Live**), convert its materials (keeping every texture) to looks like glossy, matte, chrome or glass, add truss, beam and laser arrays, pyro (flame, smoke, sparks, confetti), glowing light meshes, volumetric fog and a cheering crowd, then save everything as one `.LED` file that anyone can open.
 
 Built on Three.js r170 (WebGL2), bundled locally: no CDN is needed at runtime.
 
@@ -28,11 +28,13 @@ index.html
 assets/app.js                     the app (Three.js + code, minified)
 assets/draco/draco_wasm_wrapper.js   Draco decoder, for compressed GLB files
 assets/draco/draco_decoder.wasm
+assets/basis/basis_transcoder.js     Basis decoder, for GLB files with KTX2 textures
+assets/basis/basis_transcoder.wasm
 ```
 
 `src/`, `scripts/` and `package.json` are only needed to rebuild. They are harmless if uploaded.
 
-Most hosts already serve `.wasm` as `application/wasm`. If yours doesn't, add that MIME type, or compressed (Draco) GLBs won't load.
+Most hosts already serve `.wasm` as `application/wasm`. If yours doesn't, add that MIME type, or compressed GLBs (Draco meshes, KTX2 textures) won't load. The decoders are downloaded only when a model uses them.
 
 ## Share a scene by link
 
@@ -46,17 +48,38 @@ The page downloads the scene with a progress bar and opens it. If the `.led` fil
 
 ## Using it
 
-**Stage.** Drop a `.glb` anywhere, or use *Load GLB*. The model is centred, set on the floor, and faced toward the audience (+Z). Use *Rotate 90°*, *Scale* or *cm → m* if it comes in wrong. The truss, lights, lasers and crowd resize to fit.
+**Stage.** Drop a `.glb` anywhere, or use *Load GLB*. The model is centred, set on the floor, and faced toward the audience (+Z). Use *Rotate 90°*, *Scale* or *cm → m* if it comes in wrong. The truss, lights, lasers and crowd resize to fit. Draco and meshopt compressed meshes and KTX2 (Basis) textures are supported; KTX2 textures stay compressed on the GPU.
 
-**LED Main and LED Live.** Every mesh has a role: *LED Main*, *LED Live*, *Stage* (uses the stage material) or *Original* (keeps its own GLB material). Change it in *Stage → Objects*, or click a mesh in the 3D view. A mesh needs UVs to be an LED. When you load a GLB, roles are guessed from mesh and material names:
+**Roles.** Every mesh has a role: *Material* (its own material from the GLB, see below), *LED Main*, *LED Live*, *Stage finish* (one shared finish for quick blocking), *Glass* or *Light*. Change it in *Stage → Objects*, or click a mesh in the 3D view. A mesh needs UVs to be an LED. When you load a GLB, roles are guessed from mesh and material names:
 
 | Name contains | Role |
 | --- | --- |
 | `LED`, `screen`, `display`, `video`, `monitor` | LED Main |
 | any of the above plus `live`, `IMAG`, `cam` or `side`, or `live` alone | LED Live |
-| anything else | Stage |
+| anything else | Material |
+
+Meshes whose material is an untextured default (`Material`, `Material.001`, unnamed plain grey) start on the Stage finish instead, since they carry no design.
 
 Each channel plays its own clip through each mesh's own UVs, so a single pixel-mapped canvas across several meshes works as expected. UVs follow the glTF convention (0,0 is the top-left of the image). Use the *UV test card* clip to check orientation.
+
+**Materials.** *Stage → Materials* lists every material in the GLB with a swatch of its texture. Every texture is kept: base color, normal, ambient occlusion, emissive and alpha. Pick a material (or click an object in the view, then *Material: … ›*) and choose a look:
+
+| Look | What it does |
+| --- | --- |
+| Original | The material exactly as exported (all glTF material extensions included) |
+| Glossy | Lacquered: clear coat over the texture, sharp reflections |
+| Satin | Soft sheen |
+| Matte | No visible reflections |
+| Metal | Metallic, medium roughness |
+| Chrome | Mirror metal |
+| Glass | Transparent, refracts and reflects; the texture tints it |
+| Velvet | Fabric sheen, for drapes and curtains |
+| Color | A solid color in place of the color texture (starts from the texture's average color); bump and AO stay |
+| Glow | Self-lit: the color texture lights up, for signs, lightboxes and practicals |
+
+Each material also has *Color* (multiplies the texture, or is the paint for *Color*), *Color texture* on/off, *Roughness*, *Bump* (normal map strength), *Reflections*, plus *Clarity* for glass and *Glow* strength for glow. *Use this look on all* converts every material at once, keeping each one's textures. *Reset* goes back to Original.
+
+Looks are built as WebGL2 physically based materials (clear coat, sheen, transmission) on top of the same texture objects, so nothing is decoded or uploaded twice. Meshes that share a material share one converted material, and every shader the model needs is compiled in parallel before it appears. Looks set their own gloss, so the GLB's roughness and metalness maps are used only by *Original*.
 
 **Media.** Pick *Main* or *Live* in the dock, then *Add* (or drop files: left half of the window for Main, right half for Live). Click a clip to crossfade to it. Video has play / pause, sound and a seek bar per channel. Browsers play H.264 MP4 and VP9 / AV1 WebM. ProRes, HAP and DXV must be converted first.
 
@@ -81,7 +104,7 @@ Every fixture also has color mode, colors, speed, intensity and a time offset, w
 
 Select a fixture in the list or click it in the view. The gizmo works like Blender's: **G** move, **R** rotate, **S** scale (scale changes the array's length, and its row gap for grids). **Shift+D** duplicates, **Delete** removes (**Ctrl+Z** brings it back), **Esc** deselects. *Flip upside down* turns a hung array into floor up-lights.
 
-**Glass.** Set any mesh to *Glass* in *Stage → Objects*. It refracts what is behind it and reflects the stage; tint, clarity, frost and reflection strength are in *Stage → Glass material*.
+**Glass.** Use the *Glass* look on a material, or set single meshes to the *Glass* role in *Stage → Objects* (tint, clarity, frost and reflection strength for that role are in *Stage → Glass material*). Glass refracts what is behind it and reflects the stage.
 
 **Live reflections** (*Look*, on by default). A small cube camera re-captures the stage a few times a second, so metal, glass and the floor reflect your LED content, beams and light meshes. Turn it off on slow GPUs.
 
@@ -108,7 +131,7 @@ Select a fixture in the list or click it in the view. The gizmo works like Blend
 A `.led` file is a standard ZIP archive (entries stored uncompressed, UTF-8 names), so any unzip tool can open it:
 
 ```
-scene.json                       settings, roles, clip lists, camera
+scene.json                       settings, roles, material looks, clip lists, camera
 stage.glb                        the stage model, byte-for-byte (absent for the demo stage)
 media/main-05-opener.mp4         clips for the Main channel
 media/live-04-camera-feed.mp4    clips for the Live channel
@@ -135,7 +158,8 @@ media/live-04-camera-feed.mp4    clips for the Live channel
   "stage": {
     "kind": "glb", "name": "my_stage", "file": "stage.glb",
     "userScale": 1, "rotY": 0, "rootScale": 1,
-    "roles": [{ "i": 0, "name": "Deck", "role": "stage" }, { "i": 1, "name": "LED_Wall", "role": "main" }]
+    "roles": [{ "i": 0, "name": "Deck", "role": "keep" }, { "i": 1, "name": "LED_Wall", "role": "main" }],
+    "materials": [{ "i": 0, "name": "Wood_Floor", "look": "glossy", "color": "#ffffff", "tex": true, "rough": 0.2, "bump": 1, "glow": 2, "clarity": 0.9, "reflect": 1 }]
   },
   "channels": {
     "main": { "muted": true, "onAir": 4, "items": [{ "builtin": "aurora", "name": "Aurora" }, { "name": "opener.mp4", "kind": "video", "file": "media/main-05-opener.mp4", "mime": "video/mp4", "time": 12.4 }] },
@@ -144,7 +168,7 @@ media/live-04-camera-feed.mp4    clips for the Live channel
 }
 ```
 
-Positions are in metres and rotations in degrees (XYZ order). Mesh roles are `main`, `live`, `stage`, `glass`, `light` or `keep`; light-mesh membership is stored on the light group by mesh index and name. The audience faces the stage from +Z. Version 1 files, saved before fixture arrays existed, still open: their single beam and laser setups become two arrays.
+Positions are in metres and rotations in degrees (XYZ order). Mesh roles are `keep` (own material), `main`, `live`, `stage`, `glass` or `light`. Materials are matched by their order in the GLB and their name; looks are `original`, `glossy`, `satin`, `matte`, `metal`, `chrome`, `glass`, `velvet`, `color` or `glow`. Light-mesh membership is stored on the light group by mesh index and name. The audience faces the stage from +Z. Version 1 files, saved before fixture arrays existed, still open: their single beam and laser setups become two arrays.
 
 Opening a scene reads only the parts it needs (the file is sliced, not loaded whole), so even large scenes open quickly. ZIPs that were re-compressed with deflate also open in browsers that support `DecompressionStream`. The limit is 4 GB per scene file.
 
@@ -154,7 +178,7 @@ When the app runs inside the Claude artifact viewer, that viewer only allows `.z
 
 ```bash
 npm install
-npm run build    # writes assets/app.js and copies the Draco decoder
+npm run build    # writes assets/app.js and copies the Draco and Basis decoders
 npm run dev      # rebuilds on change, with a source map
 ```
 
