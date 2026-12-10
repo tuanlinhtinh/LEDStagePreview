@@ -417,14 +417,14 @@ body.picking #view canvas{cursor:crosshair}
       </section>
       <section class="sec" id="secArrays">
         <header><h3>Fixtures</h3></header>
-        <div class="btns addrow"><button class="btn sm" id="addBeam">+ Beams</button><button class="btn sm" id="addLaser">+ Lasers</button><button class="btn sm" id="addPyro">+ Pyro</button><button class="btn sm" id="addLight">+ Light mesh</button></div>
+        <div class="btns addrow"><button class="btn sm" id="addBeam">+ Beams</button><button class="btn sm" id="addLaser">+ Lasers</button><button class="btn sm" id="addPyro">+ Pyro</button><button class="btn sm" id="addLight">+ Light mesh</button><button class="btn sm" id="addArea">+ Area light</button><button class="btn sm" id="addCrowd">+ Crowd</button></div>
         <div class="glist" id="gList"></div>
         <div class="sub" style="margin-top:4px">Master, for every fixture</div>
         <label class="row"><span>Dimmer</span><input type="range" data-k="rig.dimmer" min="0" max="2" step="0.01" data-f="x"><output></output></label>
         <label class="row"><span>Speed</span><input type="range" data-k="rig.speed" min="0" max="3" step="0.01" data-f="x"><output></output></label>
         <label class="row"><span>Tempo (BPM)</span><input type="range" data-k="crowd.bpm" min="60" max="180" step="1" data-f="i"><output></output></label>
         <div class="btns"><button class="btn" id="fireAll">Fire all pyro <kbd>P</kbd></button></div>
-        <p class="note">Select a fixture here or click it in the 3D view. Arrays move with the gizmo: <kbd>G</kbd> move, <kbd>R</kbd> rotate, <kbd>S</kbd> scale, <kbd>Shift</kbd>+<kbd>D</kbd> duplicate.</p>
+        <p class="note">Select anything here or click it in the 3D view. It moves with the gizmo: <kbd>G</kbd> move, <kbd>R</kbd> rotate, <kbd>S</kbd> scale, <kbd>Shift</kbd>+<kbd>D</kbd> duplicate.</p>
       </section>
       <section class="sec" id="gEd" hidden>
         <header class="ghead"><span class="gtitle"><small id="gEdType">Beam array</small><input class="gname" type="text" data-g="name" maxlength="40" aria-label="Fixture name"></span>
@@ -440,27 +440,53 @@ body.picking #view canvas{cursor:crosshair}
           <div class="field"><span class="lab">Effect</span><div class="chips" data-g="kind"><button data-v="flame">Flame</button><button data-v="smoke">Smoke</button><button data-v="sparks">Sparks</button><button data-v="confetti">Confetti</button></div></div>
         </div>
 
-        <div data-for="beam laser pyro">
+        <div data-for="crowd">
+          <div class="field"><span class="lab">Shape</span><div class="chips" data-g="shape"><button data-v="rect">Rectangle</button><button data-v="circle">Circle</button></div></div>
+        </div>
+
+        <div data-for="beam laser pyro area crowd">
           <div class="field"><span class="lab">Gizmo</span><div class="chips" id="gMode"><button data-v="translate">Move <kbd>G</kbd></button><button data-v="rotate">Rotate <kbd>R</kbd></button><button data-v="scale">Scale <kbd>S</kbd></button></div></div>
-          <div class="row c2"><span>Attach to</span><select data-g="anchor" aria-label="Attach to">
+          <div class="row c2" data-for="crowd"><span>Attach to</span><select data-g="anchor" aria-label="Attach the crowd area to">
+            <option value="free">Nothing (free)</option><option value="house">In front of the stage</option>
+          </select></div>
+          <div class="row c2" data-for="beam laser pyro area"><span>Attach to</span><select data-g="anchor" aria-label="Attach to">
             <option value="free">Nothing (free)</option><option value="truss-front">Front truss</option><option value="truss-back">Back truss</option><option value="floor">Stage floor</option><option value="edge">Stage edge, on stands</option><option value="led-top">Above the Main LED</option><option value="tower-left">Left truss tower</option><option value="tower-right">Right truss tower</option><option value="audience">Over the audience</option>
           </select></div>
-          <p class="note" style="margin-top:2px">An attached array follows the truss or stage when they change. Your moves stay as an offset.</p>
+          <p class="note" style="margin-top:2px" data-for="beam laser pyro area">An attached array follows the truss or stage when they change. Your moves stay as an offset.</p>
+          <p class="note" style="margin-top:2px" data-for="crowd">In front of the stage keeps the front row at the barrier when the stage changes. Raise Y for a balcony or tier.</p>
           <div class="sub">Position (m)</div>
           <div class="row num3"><span>X</span><input type="range" data-g="pos.0" min="-40" max="40" step="0.05" aria-label="Position X"><input type="number" class="num" data-g="pos.0" step="0.1" aria-label="Position X value"></div>
           <div class="row num3"><span>Y</span><input type="range" data-g="pos.1" min="-40" max="40" step="0.05" aria-label="Position Y"><input type="number" class="num" data-g="pos.1" step="0.1" aria-label="Position Y value"></div>
           <div class="row num3"><span>Z</span><input type="range" data-g="pos.2" min="-40" max="40" step="0.05" aria-label="Position Z"><input type="number" class="num" data-g="pos.2" step="0.1" aria-label="Position Z value"></div>
           <div class="sub">Rotation (°)</div>
-          <div class="row num3"><span>X</span><input type="range" data-g="rot.0" min="-180" max="180" step="1" aria-label="Rotation X"><input type="number" class="num" data-g="rot.0" step="1" aria-label="Rotation X value"></div>
+          <div class="row num3" data-for="beam laser pyro area"><span>X</span><input type="range" data-g="rot.0" min="-180" max="180" step="1" aria-label="Rotation X"><input type="number" class="num" data-g="rot.0" step="1" aria-label="Rotation X value"></div>
           <div class="row num3"><span>Y</span><input type="range" data-g="rot.1" min="-180" max="180" step="1" aria-label="Rotation Y"><input type="number" class="num" data-g="rot.1" step="1" aria-label="Rotation Y value"></div>
-          <div class="row num3"><span>Z</span><input type="range" data-g="rot.2" min="-180" max="180" step="1" aria-label="Rotation Z"><input type="number" class="num" data-g="rot.2" step="1" aria-label="Rotation Z value"></div>
-          <div class="btns"><button class="btn sm" id="gFlip">Flip upside down</button><button class="btn sm" id="gZero">Level it</button></div>
+          <div class="row num3" data-for="beam laser pyro area"><span>Z</span><input type="range" data-g="rot.2" min="-180" max="180" step="1" aria-label="Rotation Z"><input type="number" class="num" data-g="rot.2" step="1" aria-label="Rotation Z value"></div>
+          <div class="btns" data-for="beam laser pyro area"><button class="btn sm" id="gFlip" data-for="beam laser pyro">Flip upside down</button><button class="btn sm" id="gZero">Level it</button></div>
+        </div>
+
+        <div data-for="crowd" style="margin-top:12px">
+          <label class="row"><span id="gZoneSizeLbl">Width</span><input type="range" data-g="size" min="1" max="150" step="0.5" data-f="m"><output></output></label>
+          <label class="row" data-sh="rect"><span>Depth</span><input type="range" data-g="depth" min="1" max="150" step="0.5" data-f="m"><output></output></label>
+          <label class="row" data-sh="circle"><span>Inner gap</span><input type="range" data-g="hole" min="0" max="0.9" step="0.01" data-f="p"><output></output></label>
+          <label class="row"><span>Density</span><input type="range" data-g="density" min="0.2" max="5" step="0.1" data-f="dens"><output></output></label>
+          <div class="field"><span class="lab">People face</span><div class="chips" data-g="face"><button data-v="stage">The stage</button><button data-v="center">The area's center</button><button data-v="forward">The area's front</button></div></div>
+          <p class="note" id="gCrowdInfo"></p>
+        </div>
+
+        <div data-for="beam laser pyro area">
           <div class="field" style="margin-top:12px"><span class="lab">Layout</span><div class="chips" data-g="layout"><button data-v="line">Line</button><button data-v="arc">Arc</button><button data-v="circle">Circle</button><button data-v="grid">Grid</button><button data-v="column">Column</button></div></div>
           <label class="row"><span id="gCountLbl">Fixtures</span><input type="range" data-g="count" min="1" max="48" step="1" data-f="i"><output></output></label>
           <label class="row"><span id="gSizeLbl">Length</span><input type="range" data-g="size" min="0" max="80" step="0.1" data-f="m"><output></output></label>
           <label class="row" data-lay="arc"><span>Bend</span><input type="range" data-g="bend" min="-180" max="180" step="1" data-f="deg"><output></output></label>
           <label class="row" data-lay="grid"><span>Rows</span><input type="range" data-g="rows" min="1" max="8" step="1" data-f="i"><output></output></label>
           <label class="row" data-lay="grid"><span>Row gap</span><input type="range" data-g="rowGap" min="0.2" max="12" step="0.1" data-f="m"><output></output></label>
+        </div>
+
+        <div data-for="area">
+          <label class="row"><span>Panel width</span><input type="range" data-g="pw" min="0.2" max="16" step="0.05" data-f="m"><output></output></label>
+          <label class="row"><span>Panel height</span><input type="range" data-g="ph" min="0.2" max="16" step="0.05" data-f="m"><output></output></label>
+          <label class="row tg"><span>Show the glowing panel</span><span class="sw"><input type="checkbox" data-g="panel"><i></i></span></label>
         </div>
 
         <div class="field" data-for="beam" style="margin-top:12px"><span class="lab">Preset</span><div class="chips" data-g="preset">
@@ -471,6 +497,9 @@ body.picking #view canvas{cursor:crosshair}
         </div></div>
         <div class="field" data-for="pyro" style="margin-top:12px"><span class="lab">Firing</span><div class="chips" data-g="preset">
           <button data-v="together">Together</button><button data-v="chase">Chase</button><button data-v="bpm">On the beat</button><button data-v="random">Random</button><button data-v="continuous">Continuous</button><button data-v="manual">Manual only</button>
+        </div></div>
+        <div class="field" data-for="area" style="margin-top:12px"><span class="lab">Preset</span><div class="chips" data-g="preset">
+          <button data-v="static">Static</button><button data-v="pulse">Pulse</button><button data-v="chase">Chase</button><button data-v="flicker">Flicker</button><button data-v="strobe">Strobe</button><button data-v="bpm">On the beat</button>
         </div></div>
         <div class="field" data-for="light" style="margin-top:12px"><span class="lab">Preset</span><div class="chips" data-g="preset">
           <button data-v="static">Static</button><button data-v="flicker">Random flicker</button><button data-v="chase">Chase</button><button data-v="sweep">Sweep</button><button data-v="wave">Wave</button><button data-v="pulse">Pulse</button><button data-v="strobe">Strobe</button><button data-v="bpm">On the beat</button>
@@ -485,18 +514,32 @@ body.picking #view canvas{cursor:crosshair}
           <div class="field" data-pp="bpm"><span class="lab">Fire every</span><div class="chips" data-g="beats"><button data-v="1">1 beat</button><button data-v="2">2 beats</button><button data-v="4">4 beats</button><button data-v="8">8 beats</button><button data-v="16">16 beats</button></div></div>
         </div>
 
-        <div class="field" data-for="beam laser light"><span class="lab">Color</span><div class="chips" data-g="cmode"><button data-v="solid">Solid</button><button data-v="duo">Two colors</button><button data-v="rainbow">Rainbow</button><button data-v="rgb">RGB cycle</button><button data-v="led">Match Main</button></div></div>
+        <div class="field" data-for="beam laser light area"><span class="lab">Color</span><div class="chips" data-g="cmode"><button data-v="solid">Solid</button><button data-v="duo">Two colors</button><button data-v="rainbow">Rainbow</button><button data-v="rgb">RGB cycle</button><button data-v="led">Match Main</button></div></div>
         <div class="field" data-for="pyro"><span class="lab">Color</span><div class="chips" data-g="cmode"><button data-v="natural">Natural</button><button data-v="solid">Solid</button><button data-v="duo">Two colors</button><button data-v="rainbow">Rainbow</button></div></div>
-        <div class="row"><span>Colors</span><span class="colors"><input type="color" data-g="color" aria-label="Color A"><input type="color" data-g="color2" aria-label="Color B"></span><span></span></div>
-        <label class="row" data-for="beam laser light"><span>Speed</span><input type="range" data-g="speed" min="0" max="3" step="0.01" data-f="x"><output></output></label>
-        <label class="row"><span id="gIntLbl">Intensity</span><input type="range" data-g="intensity" min="0" max="6" step="0.01" data-f="x"><output></output></label>
+        <div class="row" data-for="beam laser pyro light area"><span>Colors</span><span class="colors"><input type="color" data-g="color" aria-label="Color A"><input type="color" data-g="color2" aria-label="Color B"></span><span></span></div>
+        <label class="row" data-for="beam laser light area"><span>Speed</span><input type="range" data-g="speed" min="0" max="3" step="0.01" data-f="x"><output></output></label>
+        <label class="row" data-for="beam laser pyro light area"><span id="gIntLbl">Intensity</span><input type="range" data-g="intensity" min="0" max="6" step="0.01" data-f="x"><output></output></label>
         <label class="row" data-for="light"><span>When off</span><input type="range" data-g="base" min="0" max="2" step="0.01" data-f="p"><output></output></label>
-        <label class="row"><span>Time offset</span><input type="range" data-g="phase" min="0" max="4" step="0.05" data-f="s"><output></output></label>
+        <label class="row" data-for="beam laser pyro light area"><span>Time offset</span><input type="range" data-g="phase" min="0" max="4" step="0.05" data-f="s"><output></output></label>
         <label class="row" data-for="beam"><span>Beam angle</span><input type="range" data-g="angle" min="1" max="20" step="0.5" data-f="deg"><output></output></label>
         <label class="row" data-for="laser"><span>Beams each</span><input type="range" data-g="beams" min="1" max="32" step="1" data-f="i"><output></output></label>
         <label class="row" data-for="laser"><span>Spread</span><input type="range" data-g="spread" min="5" max="160" step="1" data-f="deg"><output></output></label>
         <label class="row tg" data-for="beam laser"><span>Mirror left and right</span><span class="sw"><input type="checkbox" data-g="mirror"><i></i></span></label>
-        <label class="row tg" data-for="beam laser pyro"><span>Stands down to the floor</span><span class="sw"><input type="checkbox" data-g="stands"><i></i></span></label>
+        <label class="row tg" data-for="beam laser pyro area"><span>Stands down to the floor</span><span class="sw"><input type="checkbox" data-g="stands"><i></i></span></label>
+        <p class="note" data-for="area" id="gAreaInfo"></p>
+      </section>
+      <section class="sec" data-sec="crowd.on">
+        <header><h3>Crowd</h3><label class="sw"><input type="checkbox" data-k="crowd.on" aria-label="Crowd on or off"><i></i></label></header>
+        <div class="body">
+          <p class="note" style="margin:0 0 6px">How every crowd area looks and moves. Add areas with <b style="color:var(--ink);font-weight:600">+ Crowd</b> above; each has its own shape, size and density. Tempo is the master tempo above.</p>
+          <label class="row"><span>Cheer</span><input type="range" data-k="crowd.energy" min="0" max="1" step="0.01" data-f="p"><output></output></label>
+          <label class="row"><span>Jump</span><input type="range" data-k="crowd.jump" min="0" max="1" step="0.01" data-f="p"><output></output></label>
+          <label class="row"><span>Body tone</span><input type="range" data-k="crowd.tone" min="0.05" max="1" step="0.01" data-f="p"><output></output></label>
+          <label class="row tg"><span>Light sticks</span><span class="sw"><input type="checkbox" data-k="crowd.sticks"><i></i></span></label>
+          <div class="field"><span class="lab">Stick color</span><div class="chips" data-k="crowd.smode"><button data-v="solid">Solid</button><button data-v="wave">Wave</button><button data-v="rainbow">Rainbow</button><button data-v="led">Match Main</button><button data-v="random">Random</button></div></div>
+          <div class="row"><span>Color</span><span class="colors"><input type="color" data-k="crowd.scolor" aria-label="Stick color"></span><span></span></div>
+          <label class="row"><span>Stick glow</span><input type="range" data-k="crowd.sbright" min="0.5" max="10" step="0.1" data-f="x"><output></output></label>
+        </div>
       </section>
     </div>
 
@@ -511,21 +554,6 @@ body.picking #view canvas{cursor:crosshair}
           <label class="row"><span>Drift</span><input type="range" data-k="fog.wind" min="0" max="1" step="0.01" data-f="p"><output></output></label>
           <div class="row"><span>Ambient tint</span><span class="colors"><input type="color" data-k="fog.color" aria-label="Fog tint"></span><span></span></div>
           <div class="field"><span class="lab">Quality</span><div class="chips" data-k="fog.quality"><button data-v="low">Low</button><button data-v="med">Medium</button><button data-v="high">High</button></div></div>
-        </div>
-      </section>
-      <section class="sec" data-sec="crowd.on">
-        <header><h3>Crowd</h3><label class="sw"><input type="checkbox" data-k="crowd.on" aria-label="Crowd on or off"><i></i></label></header>
-        <div class="body">
-          <label class="row"><span>People</span><input type="range" data-k="crowd.count" min="100" max="8000" step="100" data-f="i"><output></output></label>
-          <label class="row"><span>Area depth</span><input type="range" data-k="crowd.depth" min="6" max="60" step="1" data-f="m"><output></output></label>
-          <label class="row"><span>Cheer</span><input type="range" data-k="crowd.energy" min="0" max="1" step="0.01" data-f="p"><output></output></label>
-          <label class="row"><span>Jump</span><input type="range" data-k="crowd.jump" min="0" max="1" step="0.01" data-f="p"><output></output></label>
-          <label class="row"><span>Tempo (BPM)</span><input type="range" data-k="crowd.bpm" min="60" max="180" step="1" data-f="i"><output></output></label>
-          <label class="row"><span>Body tone</span><input type="range" data-k="crowd.tone" min="0.05" max="1" step="0.01" data-f="p"><output></output></label>
-          <label class="row tg"><span>Light sticks</span><span class="sw"><input type="checkbox" data-k="crowd.sticks"><i></i></span></label>
-          <div class="field"><span class="lab">Stick color</span><div class="chips" data-k="crowd.smode"><button data-v="solid">Solid</button><button data-v="wave">Wave</button><button data-v="rainbow">Rainbow</button><button data-v="led">Match Main</button><button data-v="random">Random</button></div></div>
-          <div class="row"><span>Color</span><span class="colors"><input type="color" data-k="crowd.scolor" aria-label="Stick color"></span><span></span></div>
-          <label class="row"><span>Stick glow</span><input type="range" data-k="crowd.sbright" min="0.5" max="10" step="0.1" data-f="x"><output></output></label>
         </div>
       </section>
       <section class="sec">
@@ -587,6 +615,8 @@ body.picking #view canvas{cursor:crosshair}
     <li><b>Scene files.</b> Save writes one .LED file with the model, all clips, rig, look and camera. Anyone can open it here, or link it as <kbd>?scene=show.led</kbd> on your own server.</li>
     <li><b>Fixtures.</b> In Rig, add as many beam, laser or pyro arrays as you like, each with its own layout, preset, colors and timing. Select one and drag the gizmo, or type exact positions. Attach an array to the truss, stage edge, towers or LED so it follows them.</li>
     <li><b>Pyro.</b> Flame, smoke, sparks or confetti, fired together, as a chase, on the beat, at random, continuously or only when you press Fire. <kbd>P</kbd> fires every pyro array.</li>
+    <li><b>Crowd.</b> In Rig, <b>+ Crowd</b> adds a crowd area: a rectangle or circle (with an inner gap for in-the-round) with its own size, density in people per m² and facing. Drag it anywhere: nobody stands on the stage, in a truss tower or in an earlier area, so the crowd rearranges around them. Cheer, sticks and colors for every area are under Crowd in Rig.</li>
+    <li><b>Area lights.</b> <b>+ Area light</b> adds soft rectangular lights with a glowing panel. Attach them to the truss or towers or place them freely, set panel size, color and a preset. They light the stage, its materials and the crowd.</li>
     <li><b>Light meshes.</b> Add a Light mesh in Rig and click objects in the view, or set any object to Light in Stage → Objects. It glows with presets like random flicker, chase, sweep or on the beat.</li>
     <li><b>Materials.</b> Your GLB keeps every texture. In Stage → Materials, turn any material Glossy, Satin, Matte, Metal, Chrome, Glass, Velvet, a solid Color or Glow, or click an object and use its Material link. With Live reflections on, glossy, metal and glass reflect your LED content.</li>
     <li><b>Video codecs.</b> Browsers play H.264 MP4 and VP9 / AV1 WebM. ProRes, HAP and DXV files need converting first.</li>

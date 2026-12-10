@@ -45,7 +45,7 @@ const DEFAULTS = {
   glass: { tint: '#dfe9f2', clarity: 0.92, frost: 0.04, reflect: 1.2 },
   groups: null,
   fog: { on: true, density: 0.24, height: 4, noise: 0.65, wind: 0.4, color: '#3a4266', quality: 'med' },
-  crowd: { on: true, count: 2600, depth: 24, energy: 0.75, jump: 0.3, bpm: 124, tone: 0.35, sticks: true, smode: 'wave', scolor: '#ff8fa3', sbright: 1.6 },
+  crowd: { on: true, zoned: false, count: 2600, depth: 24, energy: 0.75, jump: 0.3, bpm: 124, tone: 0.35, sticks: true, smode: 'wave', scolor: '#ff8fa3', sbright: 1.6 },
   view: { bloom: 0.5, exposure: 1, autoRotate: false, quality: 'auto', liveEnv: true }
 };
 const S = structuredClone(DEFAULTS);
@@ -363,7 +363,9 @@ void main(){
   gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
 }`;
 const CROWD_FRAG = `
+#define MAX_AL 8
 uniform vec3 uLedLight, uAmb, uStageDir; uniform float uSBright, uTone;
+uniform vec3 uAPos[MAX_AL], uADir[MAX_AL], uACol[MAX_AL]; uniform int uACount;
 varying vec3 vN; varying vec3 vW; varying float vPart; varying vec3 vStick; varying float vShade;
 void main(){
   if (vPart > 3.5 && vPart < 4.5) { gl_FragColor = vec4(vStick * uSBright, 1.0); return; }
@@ -374,6 +376,13 @@ void main(){
   vec3 albedo = vec3(uTone) * vShade * (vPart > 6.5 ? 0.8 : 1.0);
   vec3 col = albedo * (uAmb * (0.25 + 0.3 * (N.y * 0.5 + 0.5)) + uLedLight * wrap);
   col += (uLedLight * 0.14 + uAmb * 0.04) * rim * (0.4 + max(d, 0.0));
+  // custom area lights: soft wrapped diffuse from each panel, falling off with distance
+  for (int i = 0; i < MAX_AL; i++) {
+    if (i >= uACount) break;
+    vec3 L = uAPos[i] - vW; float d2 = max(dot(L, L), 1e-3); vec3 l = L * inversesqrt(d2);
+    float emit = max(dot(-l, uADir[i]), 0.0), recv = max((dot(N, l) + 0.3) / 1.3, 0.0);
+    col += uACol[i] * emit * (albedo * recv + rim * 0.12) / (d2 + 1.5);
+  }
   col += vStick * uSBright * 0.02 * albedo * smoothstep(1.0, 1.9, vW.y);
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -895,7 +904,7 @@ function computeLed() {
     fogPass.march.material.uniforms.uLedPos.value.set(c.x, c.y, prim.box.max.z + 1.5);
   }
 }
-function afterStageChange() { computeLed(); buildTruss(); ensureGroups(); refreshAnchors(); rebuildAllGroups(); buildCrowd(); renderObjects(); renderMats(); syncMatEditor(); updateModelInfo(); syncAll(); renderDock(); }
+function afterStageChange() { computeLed(); buildTruss(); buildBlockMap(); ensureGroups(); refreshAnchors(); rebuildAllGroups(); buildCrowd(); renderObjects(); renderMats(); syncMatEditor(); updateModelInfo(); syncAll(); renderDock(); }
 
 /* ================= imported materials ================= */
 // Every material in an imported GLB keeps its textures. A look rebuilds it as a physically based
@@ -1130,38 +1139,48 @@ const PYRO_PRESETS = ['together', 'chase', 'bpm', 'random', 'continuous', 'manua
 const LIGHT_PRESETS = ['static', 'flicker', 'chase', 'sweep', 'wave', 'pulse', 'strobe', 'bpm'];
 const CMODES = ['solid', 'duo', 'rainbow', 'rgb', 'led'];
 const PYRO_CMODES = ['natural', 'solid', 'duo', 'rainbow'];
-const TYPES = ['beam', 'laser', 'pyro', 'light'];
-const TYPE_NAME = { beam: 'Beams', laser: 'Lasers', pyro: 'Pyro', light: 'Light' };
+const AREA_PRESETS = ['static', 'pulse', 'chase', 'flicker', 'strobe', 'bpm'];
+const TYPES = ['beam', 'laser', 'pyro', 'light', 'area', 'crowd'];
+const TYPE_NAME = { beam: 'Beams', laser: 'Lasers', pyro: 'Pyro', light: 'Light', area: 'Area light', crowd: 'Crowd' };
+const MAX_AREA = 12;            // area lights that actually cast light (each one costs every lit pixel)
+const MAX_PEOPLE = 15000;       // across every crowd area; density scales down past this
 const KIND_NAME = { flame: 'Flame', smoke: 'Smoke', sparks: 'Sparks', confetti: 'Confetti' };
 const KIND_COLOR = { flame: '#ff7a2a', smoke: '#c9ced6', sparks: '#ffc35a', confetti: '#ff5fa2' };
 const pickMat = new THREE.MeshBasicMaterial();
+const PANEL_GEO = new THREE.PlaneGeometry(1, 1);
+const panelMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+const zoneLineMat = new THREE.LineBasicMaterial({ color: 0x8fd3ff, transparent: true, opacity: 0.95, depthTest: false, toneMapped: false });
+const QY180 = new THREE.Quaternion().setFromAxisAngle(new V3(0, 1, 0), Math.PI);   // RectAreaLight shines down its -Z; panels face +Z
+const AREA_NITS = 30, AREA_CROWD = 25;
 const BEAM_LEN = 38;
 const RT = new Map();
 let selGid = null, lastDeleted = null, lightPick = null;
-const BUILD_KEYS = new Set(['layout', 'count', 'rows', 'angle', 'beams', 'stands', 'on', 'kind']);
-const LAYOUT_KEYS = new Set(['pos', 'rot', 'size', 'bend', 'rowGap']);
+const BUILD_KEYS = new Set(['layout', 'count', 'rows', 'angle', 'beams', 'stands', 'on', 'kind', 'panel']);
+const LAYOUT_KEYS = new Set(['pos', 'rot', 'size', 'bend', 'rowGap', 'pw', 'ph', 'shape', 'depth', 'density', 'hole', 'face']);
 const HEX = /^#[0-9a-f]{6}$/i;
 const LAYOUTS = ['line', 'arc', 'circle', 'grid', 'column'];
-const ANCHORS = ['free', 'truss-front', 'truss-back', 'floor', 'edge', 'led-top', 'tower-left', 'tower-right', 'audience'];
+const ANCHORS = ['free', 'truss-front', 'truss-back', 'floor', 'edge', 'led-top', 'tower-left', 'tower-right', 'audience', 'house'];
 const deg = THREE.MathUtils.degToRad;
 const fr = x => x - Math.floor(x);
 const getPath = (o, p) => p.split('.').reduce((a, k) => a?.[k], o);
 const setPath = (o, p, v) => { const ks = p.split('.'), last = ks.pop(); ks.reduce((a, k) => a[k], o)[last] = v; };
 const selGroup = () => (S.groups || []).find(g => g.id === selGid) || null;
-const fixtureCount = g => g.type === 'light' ? g.members.length : g.layout === 'grid' ? g.count * g.rows : g.count;
+const fixtureCount = g => g.type === 'light' ? g.members.length : g.type === 'crowd' ? 0 : g.layout === 'grid' ? g.count * g.rows : g.count;
 
 function newGroup(type, o = {}) {
-  const n = (S.groups || []).filter(g => g.type === type).length + 1, pyro = type === 'pyro', light = type === 'light';
+  const n = (S.groups || []).filter(g => g.type === type).length + 1, pyro = type === 'pyro', light = type === 'light', area = type === 'area', crowd = type === 'crowd';
   return Object.assign({
     id: 'g' + Math.random().toString(36).slice(2, 9), type, name: `${TYPE_NAME[type]} ${n}`, on: true,
-    layout: 'line', count: type === 'beam' ? 12 : pyro ? 6 : 4, rows: 2, rowGap: 2, size: 18, bend: 40,
-    pos: [0, 8, 0], rot: [0, 0, 0], anchor: 'free', anchorAt: null,
-    preset: type === 'beam' ? 'sweep' : type === 'laser' ? 'fan' : pyro ? 'together' : 'chase',
+    layout: 'line', count: type === 'beam' ? 12 : pyro ? 6 : area ? 1 : 4, rows: 2, rowGap: 2, size: crowd ? 24 : area ? 6 : 18, bend: 40,
+    pos: [0, crowd ? 0 : 8, 0], rot: [0, 0, 0], anchor: 'free', anchorAt: null,
+    preset: type === 'beam' ? 'sweep' : type === 'laser' ? 'fan' : pyro ? 'together' : area ? 'static' : 'chase',
     cmode: pyro ? 'natural' : 'solid',
-    color: type === 'beam' ? '#a9c8ff' : type === 'laser' ? '#2bff88' : pyro ? '#ff6a2a' : '#ffd29a', color2: pyro ? '#2a8bff' : '#ff5fa2',
+    color: type === 'beam' ? '#a9c8ff' : type === 'laser' ? '#2bff88' : pyro ? '#ff6a2a' : area ? '#fff0dc' : crowd ? '#9aa6c4' : '#ffd29a', color2: pyro ? '#2a8bff' : '#ff5fa2',
     speed: 1, intensity: light ? 3 : 1, phase: 0, angle: 4, beams: 10, spread: 50, mirror: false, stands: false,
     kind: 'flame', height: 5, burst: 1, interval: 4, beats: 4,
-    members: [], axis: 'x', base: 0.35
+    members: [], axis: 'x', base: 0.35,
+    pw: 3, ph: 1.5, panel: true,                                         // area light panel size (m), visible panel
+    shape: 'rect', depth: 18, density: 2.2, hole: 0, face: 'stage'       // crowd area
   }, o);
 }
 function sanitizeGroup(o) {
@@ -1178,17 +1197,32 @@ function sanitizeGroup(o) {
   if (!ANCHORS.includes(g.anchor) || type === 'light') g.anchor = 'free';
   if (!PYRO_KINDS.includes(g.kind)) g.kind = 'flame';
   if (!['x', 'y', 'z'].includes(g.axis)) g.axis = 'x';
-  const presets = type === 'pyro' ? PYRO_PRESETS : type === 'light' ? LIGHT_PRESETS : null;
+  if (!['rect', 'circle'].includes(g.shape)) g.shape = 'rect';
+  if (!['stage', 'center', 'forward'].includes(g.face)) g.face = 'stage';
+  g.density = clamp(+g.density || 2.2, 0.1, 5); g.depth = clamp(+g.depth || 18, 0.5, 300); g.hole = clamp(+g.hole || 0, 0, 0.9);
+  g.pw = clamp(+g.pw || 3, 0.1, 30); g.ph = clamp(+g.ph || 1.5, 0.1, 30);
+  if (type === 'crowd') { g.size = clamp(g.size, 0.5, 300); g.rot = [0, g.rot[1], 0]; if (!['free', 'house'].includes(g.anchor)) g.anchor = 'free'; }
+  else if (g.anchor === 'house') g.anchor = 'free';
+  const presets = type === 'pyro' ? PYRO_PRESETS : type === 'light' ? LIGHT_PRESETS : type === 'area' ? AREA_PRESETS : null;
   if (presets && !presets.includes(g.preset)) g.preset = presets[0];
   if (type === 'pyro' ? !PYRO_CMODES.includes(g.cmode) : !CMODES.includes(g.cmode)) g.cmode = type === 'pyro' ? 'natural' : 'solid';
-  g.count = clamp(Math.round(g.count) || 1, 1, type === 'beam' ? 48 : type === 'pyro' ? 24 : 16);
+  g.count = clamp(Math.round(g.count) || 1, 1, type === 'beam' ? 48 : type === 'pyro' ? 24 : type === 'area' ? 8 : 16);
   g.rows = clamp(Math.round(g.rows) || 1, 1, 8); g.beams = clamp(Math.round(g.beams) || 1, 1, 32);
   g.height = clamp(+g.height || 5, 0.5, 20); g.burst = clamp(+g.burst || 1, 0.1, 10); g.interval = clamp(+g.interval || 4, 0.3, 30);
   if (![1, 2, 4, 8, 16].includes(g.beats)) g.beats = 4;
   g.name = String(g.name || TYPE_NAME[type]).slice(0, 40);
   return g;
 }
-function anchorInfo(anchor, type) {
+// Area panels emit along their local +Z, so they are aimed with these rotations at each attach point.
+const AREA_ROT = { 'truss-front': [-65, 180, 0], 'truss-back': [60, 0, 0], floor: [37, 180, 0], edge: [-5, 180, 0], 'led-top': [25, 0, 0], 'tower-left': [-15, 90, 0], 'tower-right': [-15, -90, 0], audience: [-27, 180, 0] };
+const HOUSE_GAP = 2.2;          // barrier gap between the stage front and the first row
+function anchorInfo(anchor, type, g = null) {
+  if (type === 'crowd') return anchor === 'house' ? { pos: [0, 0, F.front + HOUSE_GAP + (g?.depth ?? 18) / 2], rot: [0, 0, 0], size: Math.round(F.w + 8) } : null;
+  const a = anchorBase(anchor, type);
+  if (a && type === 'area') { a.rot = AREA_ROT[anchor].slice(); if (anchor === 'floor') a.pos[1] += (g?.ph ?? 1.5) / 2; if (!a.layout) a.size = Math.min(a.size, 12); }
+  return a;
+}
+function anchorBase(anchor, type) {
   const T = S.truss, W = T.width / 2, H = T.height, z = trussZ(), beam = type === 'beam', pyro = type === 'pyro';
   switch (anchor) {
     case 'truss-front': return { pos: [0, H - 0.62, z], rot: pyro ? [0, 0, 180] : [beam ? 0 : 4, 0, 0], size: T.width - 1.8 };
@@ -1197,12 +1231,12 @@ function anchorInfo(anchor, type) {
     case 'edge': return { pos: [0, F.deckH + 1.5, F.front - 0.45], rot: beam ? [0, 0, 180] : pyro ? [0, 0, 0] : [-3, 0, 0], size: F.w * 0.78 };
     case 'led-top': { const c = F.hasLed ? F.ledMain.c : new V3(0, F.h, F.back + 1), top = F.hasLed ? F.ledTop : F.h; return { pos: [c.x, top + 0.35, c.z], rot: [beam || pyro ? 0 : 3, 0, 0], size: (F.hasLed ? F.ledMain.s.x : F.w) * 0.85 }; }
     case 'tower-left': case 'tower-right': { const s = anchor === 'tower-left' ? -1 : 1; return { pos: [s * W, (1.6 + H - 0.6) / 2, z + 0.45], rot: pyro ? [0, 0, 0] : [0, 0, 180], size: Math.max(H - 2.2, 1), layout: 'column' }; }
-    case 'audience': return { pos: [0, Math.max(H, 8), F.front + 2.2 + S.crowd.depth * 0.5], rot: pyro ? [0, 0, 180] : [0, 0, 0], size: T.width };
+    case 'audience': { const cb = F.crowdBox; return { pos: [0, Math.max(H, 8), cb ? +((cb.z0 + cb.z1) / 2).toFixed(2) : F.front + 14], rot: pyro ? [0, 0, 180] : [0, 0, 0], size: T.width }; }
   }
   return null;
 }
 function placeGroup(g, anchor) {
-  const a = g.type === 'light' ? null : anchorInfo(anchor, g.type);
+  const a = g.type === 'light' ? null : anchorInfo(anchor, g.type, g);
   if (!a) { g.anchor = 'free'; g.anchorAt = null; return; }
   g.anchor = anchor; g.pos = a.pos.map(v => +v.toFixed(3)); g.rot = a.rot.slice(); g.size = +a.size.toFixed(2);
   if (a.layout) g.layout = a.layout; else if (g.layout === 'column') g.layout = 'line';
@@ -1212,7 +1246,7 @@ function placeGroup(g, anchor) {
 function refreshAnchors() {
   for (const g of S.groups || []) {
     if (g.anchor === 'free' || g.type === 'light') continue;
-    const a = anchorInfo(g.anchor, g.type); if (!a) continue;
+    const a = anchorInfo(g.anchor, g.type, g); if (!a) continue;
     if (g.anchorAt) for (let i = 0; i < 3; i++) g.pos[i] = +(g.pos[i] + a.pos[i] - g.anchorAt[i]).toFixed(3);
     else g.pos = a.pos.slice();
     g.anchorAt = a.pos.map(v => +v.toFixed(3));
@@ -1238,6 +1272,16 @@ function migrateGroups(src) {
 function ensureGroups() {
   if (Array.isArray(S.groups)) S.groups = S.groups.map(sanitizeGroup);
   else { S.groups = legacyRig ? migrateGroups(legacyRig) : defaultGroups(); legacyRig = null; }
+  // Scenes from before crowd areas had one crowd sized by People and Area depth: turn it into a crowd area.
+  if (!S.crowd.zoned) { S.crowd.zoned = true; if (!S.groups.some(g => g.type === 'crowd')) S.groups.push(defaultCrowdZone()); }
+}
+function defaultCrowdZone() {
+  const c = S.crowd, depth = clamp(Math.round(c.depth || 18), 4, 80);
+  const g = newGroup('crowd', { name: 'Floor crowd', depth });
+  placeGroup(g, 'house');
+  g.size = Math.round(F.w + 6 + 0.45 * depth);
+  g.density = +clamp((c.count || 2600) / (g.size * depth), 0.3, 4).toFixed(1);
+  return g;
 }
 function layoutPoints(g) {
   const pts = [], n = fixtureCount(g), size = Math.max(g.size, 0), half = Math.max(size / 2, 0.001);
@@ -1271,6 +1315,8 @@ function destroyGroup(id) {
   rt.root.traverse(o => { if (o.isInstancedMesh) o.dispose(); });
   rt.cone?.geometry.dispose(); rt.lmesh?.geometry.dispose(); rt.glow?.dispose(); rt.spots?.dispose();
   if (rt.pmesh) { rt.pmesh.geometry.dispose(); rt.pmesh.material.dispose(); }
+  if (rt.outline) { overlay.remove(rt.outline); rt.outline.geometry.dispose(); }
+  if (rt.g.type === 'crowd') crowdDirty = true;
   if (rt.lmats) {
     for (const r of meshRecs) if (r.lgid === id && r.lmat) { r.lmat = null; r.mesh.material = stageMat; }
     for (const m of rt.lmats) m.dispose();
@@ -1303,6 +1349,14 @@ function buildGroup(g) {
   }
   const n = fixtureCount(g);
   rt.pick = new THREE.Mesh(BOX, pickMat); rt.pick.visible = false; rt.pick.matrixAutoUpdate = false; rt.pick.userData.gid = g.id; root.add(rt.pick);
+  if (g.type === 'crowd') {
+    // People for every crowd area are drawn by one shared instanced mesh (buildCrowd); the area keeps its pick box and outline.
+    rt.outline = new THREE.LineSegments(new THREE.BufferGeometry(), zoneLineMat);
+    rt.outline.matrixAutoUpdate = false; rt.outline.visible = false; rt.outline.frustumCulled = false; overlay.add(rt.outline);
+    rt.people = 0; rt.blocked = 0;
+    fxRoot.add(root); RT.set(g.id, rt); relayoutGroup(g);
+    return;
+  }
   if (g.on) {
     if (g.type === 'beam') {
       const L = BEAM_LEN, tanH = Math.tan(g.angle * Math.PI / 360), rTop = 0.11;
@@ -1323,6 +1377,15 @@ function buildGroup(g) {
       rt.housings = new THREE.InstancedMesh(HOUSING_GEO, fixtureMat, n);
       rt.glow = makeGlow(n, 0.2);
       root.add(rt.lmesh, rt.housings, rt.glow.mesh);
+    } else if (g.type === 'area') {
+      rt.panels = new THREE.InstancedMesh(PANEL_GEO, panelMat, n); rt.panels.frustumCulled = false;
+      for (let i = 0; i < n; i++) rt.panels.setColorAt(i, _c.setRGB(1, 1, 1));
+      rt.backs = new THREE.InstancedMesh(BOX, fixtureMat, n);
+      rt.panels.visible = rt.backs.visible = g.panel;
+      let used = 0; for (const o of RT.values()) used += o.alights?.length || 0;
+      rt.alights = [];
+      for (let i = 0; i < n && used + i < MAX_AREA; i++) { const L = new THREE.RectAreaLight(0xffffff, 0, g.pw, g.ph); root.add(L); rt.alights.push(L); }
+      root.add(rt.panels, rt.backs);
     } else {
       const per = PYRO_PER[g.kind], m = n * per, geo = quadGeo(m, -1, 1, -1, 1), r = rng(m * 31 + n);
       const seed = new Float32Array(m * 4), em = new Float32Array(m);
@@ -1353,11 +1416,12 @@ function relayoutGroup(g) {
     if (g.id === selGid) updateSelBox();
     return;
   }
+  if (g.type === 'crowd') { relayoutZone(rt, g); return; }
   rt.Q.setFromEuler(_ge.set(deg(g.rot[0]), deg(g.rot[1]), deg(g.rot[2])));
   rt.M.compose(_gp.fromArray(g.pos), rt.Q, ONE);
   rt.fx = layoutPoints(g).map(f => Object.assign(f, { wp: f.p.clone().applyMatrix4(rt.M), wq: rt.Q.clone().multiply(f.q) }));
   const box = new THREE.Box3(); for (const f of rt.fx) box.expandByPoint(f.p);
-  box.expandByScalar(0.45);
+  box.expandByScalar(g.type === 'area' ? Math.max(g.pw, g.ph) / 2 + 0.15 : 0.45);
   rt.pickM = new THREE.Matrix4().multiplyMatrices(rt.M, _gm.compose(box.getCenter(new V3()), _gq.identity(), box.getSize(new V3())));
   rt.pick.matrix.copy(rt.pickM); rt.pick.matrixWorldNeedsUpdate = true; rt.pick.updateMatrixWorld();
   rt.center = new V3(); rt.upW = new V3(0, 1, 0).applyQuaternion(rt.Q);
@@ -1366,6 +1430,13 @@ function relayoutGroup(g) {
     if (rt.bases) { _m.compose(_v.set(0, 0.36, 0).applyQuaternion(f.wq).add(f.wp), f.wq, ONE); rt.bases.setMatrixAt(i, _m); }
     if (rt.housings) { _m.compose(_v.set(0, 0, -0.2).applyQuaternion(f.wq).add(f.wp), f.wq, ONE); rt.housings.setMatrixAt(i, _m); }
     if (rt.units) { _m.compose(f.wp, f.wq, ONE); rt.units.setMatrixAt(i, _m); }
+    if (rt.panels) {
+      _m.compose(f.wp, f.wq, _s.set(g.pw, g.ph, 1)); rt.panels.setMatrixAt(i, _m);
+      _m.compose(_v.set(0, 0, -0.07).applyQuaternion(f.wq).add(f.wp), f.wq, _s.set(g.pw + 0.1, g.ph + 0.1, 0.12)); rt.backs.setMatrixAt(i, _m);
+    }
+    const L = rt.alights?.[i];
+    if (L) { L.position.copy(f.wp).addScaledVector(_v.set(0, 0, 1).applyQuaternion(f.wq), 0.02); L.quaternion.copy(f.wq).multiply(QY180); L.width = g.pw; L.height = g.ph; L.updateMatrixWorld(); }
+    f.dir = new V3(0, 0, 1).applyQuaternion(f.wq);
     if (rt.poles) {
       const gy = groundAt(f.wp.x, f.wp.z), h = f.wp.y - gy - 0.12;
       _m.compose(_v.set(f.wp.x, gy + h / 2, f.wp.z), _q.identity(), h > 0.2 ? _s.set(0.035, h, 0.035) : _s.set(0, 0, 0)); rt.poles.setMatrixAt(i, _m);
@@ -1377,7 +1448,7 @@ function relayoutGroup(g) {
   });
   if (rt.fx.length) rt.center.divideScalar(rt.fx.length);
   if (rt.pA) { rt.pA.o.needsUpdate = true; rt.pA.u.needsUpdate = true; }
-  for (const k of ['bases', 'housings', 'poles', 'units']) if (rt[k]) { rt[k].instanceMatrix.needsUpdate = true; rt[k].computeBoundingSphere(); }
+  for (const k of ['bases', 'housings', 'poles', 'units', 'panels', 'backs']) if (rt[k]) { rt[k].instanceMatrix.needsUpdate = true; rt[k].computeBoundingSphere(); }
   if (g.id === selGid) updateSelBox();
 }
 function rebuildAllGroups() {
@@ -1402,9 +1473,10 @@ function groupColor(g, i, u, T, out) {
 function updateGroups(t, dt) {
   const R = S.rig, recv = [...F.receivers, { y: 0, x0: -1e9, x1: 1e9, z0: -1e9, z1: 1e9 }];
   pyroGlow.setRGB(0, 0, 0);
-  let li = 0;
+  let li = 0; alN = 0;
   for (const rt of RT.values()) {
     const g = rt.g;
+    if (g.type === 'crowd') continue;
     rt.clk += dt * g.speed * R.speed;
     const T = rt.clk + g.phase, dim = g.intensity * R.dimmer;
     _cA.set(g.color); _cB.set(g.color2);
@@ -1412,6 +1484,7 @@ function updateGroups(t, dt) {
     if (!g.on || !rt.fx.length) continue;
     if (g.type === 'beam') updateBeamGroup(rt, g, T, dim, recv);
     else if (g.type === 'laser') updateLaserGroup(rt, g, T, dim);
+    else if (g.type === 'area') updateAreaGroup(rt, g, T, dim, t);
     else {
       updatePyroGroup(rt, g, t);
       if (rt.level > 0.002) {
@@ -1423,6 +1496,31 @@ function updateGroups(t, dt) {
     }
   }
   for (; li < pyroLights.length; li++) pyroLights[li].intensity = 0;
+  crowdU.uACount.value = alN;
+}
+let alN = 0;
+const _cP = new THREE.Color();
+function areaLevel(g, i, u, T, t) {
+  switch (g.preset) {
+    case 'pulse': return 0.55 + 0.45 * Math.sin(T * 2.4 + u * 0.8);
+    case 'chase': { let d = Math.abs(u - fr(T * 0.6)); d = Math.min(d, 1 - d); return Math.exp(-d * d * 40) + 0.05; }
+    case 'flicker': return hash(i + 1, Math.floor(T * 10)) > 0.45 ? 1 : 0.08;
+    case 'strobe': return fr(T * 5) < 0.15 ? 1.4 : 0;
+    case 'bpm': return Math.exp(-fr((t + g.phase) * S.crowd.bpm / 60) * 5);
+  }
+  return 1;
+}
+function updateAreaGroup(rt, g, T, dim, t) {
+  rt.fx.forEach((f, i) => {
+    const k = areaLevel(g, i, f.u, T, t) * dim;
+    groupColor(g, i, f.u, T, _cP);
+    const L = rt.alights[i];
+    if (L) { L.color.copy(_cP); L.intensity = k * AREA_NITS; }
+    rt.panels.setColorAt(i, _c.copy(_cP).multiplyScalar(0.06 + k * 2.4));
+    // the crowd has its own shader, so the first few panels are handed to it as soft lights
+    if (alN < 8) { crowdU.uAPos.value[alN].copy(f.wp); crowdU.uADir.value[alN].copy(f.dir); crowdU.uACol.value[alN].copy(_cP).multiplyScalar(k * g.pw * g.ph * AREA_CROWD); alN++; }
+  });
+  rt.panels.instanceColor.needsUpdate = true;
 }
 function updateLightGroup(rt, g, T, dim, t) {
   const u = rt.lu, ax = Math.max(0, 'xyz'.indexOf(g.axis)), bpm = S.crowd.bpm;
@@ -1571,17 +1669,23 @@ const tc = new TransformControls(camera, renderer.domElement);
 tc.setSize(0.85); overlay.add(tc.getHelper());
 let scaleBase = null, edSyncQueued = false;
 tc.addEventListener('dragging-changed', e => { controls.enabled = !e.value; if (e.value) { tween = null; hidePick(); } });
-tc.addEventListener('mouseDown', () => { const g = selGroup(); if (g) scaleBase = { size: g.size, rowGap: g.rowGap }; });
+tc.addEventListener('mouseDown', () => { const g = selGroup(); if (g) scaleBase = { size: g.size, rowGap: g.rowGap, depth: g.depth, pw: g.pw, ph: g.ph }; });
 tc.addEventListener('mouseUp', () => { proxy.scale.set(1, 1, 1); scaleBase = null; syncGroupEditor(); save(); });
 tc.addEventListener('objectChange', () => {
   const g = selGroup(); if (!g || g.type === 'light') return;
+  const sx = Math.abs(proxy.scale.x), sy = Math.abs(proxy.scale.y), sz = Math.abs(proxy.scale.z);
   if (tc.mode === 'scale') {
     if (!scaleBase) return;
-    g.size = +clamp(scaleBase.size * Math.abs(g.layout === 'column' ? proxy.scale.y : proxy.scale.x), 0, 200).toFixed(2);
-    if (g.layout === 'grid') g.rowGap = +clamp(scaleBase.rowGap * Math.abs(proxy.scale.z), 0.1, 50).toFixed(2);
+    if (g.type === 'crowd') { g.size = +clamp(scaleBase.size * sx, 0.5, 300).toFixed(2); if (g.shape === 'rect') g.depth = +clamp(scaleBase.depth * sz, 0.5, 300).toFixed(2); }
+    else if (g.type === 'area') { g.pw = +clamp(scaleBase.pw * sx, 0.1, 30).toFixed(2); g.ph = +clamp(scaleBase.ph * sy, 0.1, 30).toFixed(2); if (g.count > 1) g.size = +clamp(scaleBase.size * sx, 0, 200).toFixed(2); }
+    else {
+      g.size = +clamp(scaleBase.size * (g.layout === 'column' ? sy : sx), 0, 200).toFixed(2);
+      if (g.layout === 'grid') g.rowGap = +clamp(scaleBase.rowGap * sz, 0.1, 50).toFixed(2);
+    }
   } else {
     g.pos = proxy.position.toArray().map(v => +v.toFixed(3));
-    g.rot = [proxy.rotation.x, proxy.rotation.y, proxy.rotation.z].map(v => +(v * 180 / Math.PI).toFixed(1));
+    if (g.type === 'crowd') { const f = _v.set(0, 0, 1).applyQuaternion(proxy.quaternion); g.rot = [0, +(Math.atan2(f.x, f.z) * 180 / Math.PI).toFixed(1), 0]; }
+    else g.rot = [proxy.rotation.x, proxy.rotation.y, proxy.rotation.z].map(v => +(v * 180 / Math.PI).toFixed(1));
   }
   relayoutGroup(g);
   if (!edSyncQueued) { edSyncQueued = true; requestAnimationFrame(() => { edSyncQueued = false; syncGroupEditor(); }); }
@@ -1590,7 +1694,9 @@ function setGizmoMode(m) {
   const g = selGroup();
   tc.setMode(m); tc.setSpace(m === 'translate' ? 'world' : 'local');
   const col = g?.layout === 'column';
-  tc.showX = !(m === 'scale' && col); tc.showY = m !== 'scale' || col; tc.showZ = m !== 'scale' || g?.layout === 'grid';
+  if (g?.type === 'crowd') { tc.showX = m !== 'rotate'; tc.showY = m !== 'scale'; tc.showZ = m === 'translate' || (m === 'scale' && g.shape === 'rect'); }
+  else if (g?.type === 'area' && m === 'scale') { tc.showX = true; tc.showY = true; tc.showZ = false; }
+  else { tc.showX = !(m === 'scale' && col); tc.showY = m !== 'scale' || col; tc.showZ = m !== 'scale' || g?.layout === 'grid'; }
   $$('#gMode button').forEach(b => b.classList.toggle('on', b.dataset.v === m));
 }
 function syncProxy() {
@@ -1599,7 +1705,8 @@ function syncProxy() {
 }
 function updateSelBox() {
   const rt = RT.get(selGid);
-  if (!rt?.pickM) { selBox.visible = false; return; }
+  for (const o of RT.values()) if (o.outline) o.outline.visible = o === rt;
+  if (!rt?.pickM || rt.g.type === 'crowd') { selBox.visible = false; return; }
   selBox.matrix.copy(rt.pickM); selBox.matrixWorldNeedsUpdate = true; selBox.visible = true;
 }
 function selectGroup(id, focus = false) {
@@ -1625,18 +1732,29 @@ function addGroup(type) {
     S.groups.push(g); buildGroup(g); selectGroup(g.id, true); setLightPick(g.id); save();
     return;
   }
-  const order = { beam: ['truss-front', 'floor', 'truss-back', 'tower-left', 'tower-right', 'audience'], laser: ['edge', 'led-top', 'truss-front', 'audience', 'floor'], pyro: ['floor', 'edge', 'truss-front', 'led-top', 'audience'] }[type];
+  if (type === 'crowd') {
+    if (!S.groups.some(x => x.type === 'crowd' && x.anchor === 'house')) placeGroup(g, 'house');
+    else { const cb = F.crowdBox; g.depth = 12; g.size = Math.round(F.w + 8); g.pos = [0, 0, +((cb ? cb.z1 : F.front + HOUSE_GAP) + g.depth / 2 + 1.5).toFixed(2)]; }
+    if (!S.crowd.on) { S.crowd.on = true; syncAll(); }
+    S.groups.push(g); buildGroup(g); selectGroup(g.id, true); setGizmoMode('translate'); save();
+    toast(`Added ${g.name}. Drag it, change its shape, size or density. Nobody stands on the stage, so overlapping it just clears those spots.`, 6000);
+    return;
+  }
+  const order = { beam: ['truss-front', 'floor', 'truss-back', 'tower-left', 'tower-right', 'audience'], laser: ['edge', 'led-top', 'truss-front', 'audience', 'floor'], pyro: ['floor', 'edge', 'truss-front', 'led-top', 'audience'], area: ['truss-front', 'tower-left', 'tower-right', 'truss-back', 'floor', 'audience', 'led-top'] }[type];
   const used = new Set(S.groups.filter(x => x.type === type).map(x => x.anchor));
   const free = order.find(a => !used.has(a));
   if (free) placeGroup(g, free); else { g.pos = [0, type === 'pyro' ? F.deckH : 6, F.front + 4]; g.size = 12; }
   S.groups.push(g); buildGroup(g); selectGroup(g.id, true); setGizmoMode('translate'); save();
-  toast(`Added ${g.name}. Drag the gizmo to place it, or pick where to attach it.`, 4500);
+  const nA = [...RT.values()].reduce((a, o) => a + (o.alights?.length || 0), 0);
+  toast(type === 'area' && fixtureCount(g) > (RT.get(g.id)?.alights?.length || 0) ? `Added ${g.name}. The scene already has ${nA} area lights, the most that can cast light; its panels still glow.` : `Added ${g.name}. Drag the gizmo to place it, or pick where to attach it.`, 5000);
 }
 function duplicateGroup() {
   const g = selGroup(); if (!g) return;
   const c = sanitizeGroup(structuredClone(g));
   c.id = 'g' + Math.random().toString(36).slice(2, 9); c.name = `${g.name} copy`.slice(0, 40);
-  if (c.type === 'light') c.members = []; else c.pos[2] = +(c.pos[2] - 1).toFixed(3);
+  if (c.type === 'light') c.members = [];
+  else if (c.type === 'crowd') { c.anchor = 'free'; c.anchorAt = null; c.pos[0] = +(c.pos[0] + c.size + 1).toFixed(2); }
+  else c.pos[2] = +(c.pos[2] - 1).toFixed(3);
   if (c.anchorAt) c.anchorAt = c.anchorAt.slice();
   S.groups.splice(S.groups.indexOf(g) + 1, 0, c); buildGroup(c); selectGroup(c.id, true);
   if (c.type === 'light') setLightPick(c.id); else setGizmoMode('translate');
@@ -1704,39 +1822,153 @@ const PERSON = personGeometry();
 const crowdU = {
   uTime: U.time, uEnergy: { value: 0.75 }, uJump: { value: 0.3 }, uBpm: { value: 124 }, uSticks: { value: 1 }, uSMode: { value: 1 },
   uSColor: { value: new THREE.Color() }, uSBright: { value: 2 }, uLed: { value: mainColor }, uLedLight: { value: new THREE.Color() }, uTone: { value: 0.35 },
-  uStageDir: { value: new V3(0, 0.35, -1).normalize() }, uAmb: { value: new THREE.Color(0.3, 0.32, 0.42) }
+  uStageDir: { value: new V3(0, 0.35, -1).normalize() }, uAmb: { value: new THREE.Color(0.3, 0.32, 0.42) },
+  uAPos: { value: Array.from({ length: 8 }, () => new V3()) }, uADir: { value: Array.from({ length: 8 }, () => new V3(0, 0, 1)) },
+  uACol: { value: Array.from({ length: 8 }, () => new THREE.Color(0, 0, 0)) }, uACount: { value: 0 }
 };
 const crowdMat = new THREE.ShaderMaterial({ uniforms: crowdU, vertexShader: CROWD_VERT, fragmentShader: CROWD_FRAG });
-let crowdMesh = null;
-function crowdLayout(n, depth) {
-  const r = rng(42), z0 = F.front + 2.2, z1 = z0 + depth, hw0 = F.w / 2 + 3, grow = 0.45;
-  const sp = Math.sqrt(depth * (2 * hw0 + grow * depth) / n), pts = [];
-  for (let z = z0 + sp * 0.5; z < z1; z += sp * 0.9) {
-    const hw = hw0 + grow * (z - z0);
-    for (let x = -hw + sp * 0.5; x < hw; x += sp * 0.95) {
-      const px = x + (r() - 0.5) * sp * 0.7, pz = z + (r() - 0.5) * sp * 0.6;
-      if (F.exclude.some(e => px > e.x0 && px < e.x1 && pz > e.z0 && pz < e.z1)) continue;
-      pts.push([px, pz]);
+let crowdMesh = null, crowdDirty = false;
+
+/* ---- stage footprint: where people can't stand ---- */
+// A top-down grid over the stage model holding, per cell, the lowest and highest geometry above it. People standing
+// at height y are kept out of any cell where something spans their body (y + 0.3 … y + 2.2 m): decks, risers, walls,
+// floor-standing screens. Flown screens, ceilings and a venue floor don't block. Truss tower feet block too.
+let BLK = null;
+const CLEAR = 0.45;             // metres kept free around anything that blocks
+function buildBlockMap() {
+  BLK = null;
+  const box = new THREE.Box3(); for (const r of meshRecs) box.expandByObject(r.mesh);
+  if (box.isEmpty()) return;
+  const x0 = box.min.x - 1, z0 = box.min.z - 1, W = box.max.x - box.min.x + 2, D = box.max.z - box.min.z + 2;
+  const cs = Math.max(0.15, Math.max(W, D) / 480), nx = Math.ceil(W / cs), nz = Math.ceil(D / cs);
+  const lo = new Float32Array(nx * nz).fill(Infinity), hi = new Float32Array(nx * nz).fill(-Infinity);
+  const mark = (ix, iz, a, b) => { if (ix < 0 || iz < 0 || ix >= nx || iz >= nz) return; const k = iz * nx + ix; if (a < lo[k]) lo[k] = a; if (b > hi[k]) hi[k] = b; };
+  const line = (ax, az, bx, bz, a, b) => { const st = Math.ceil(Math.max(Math.abs(bx - ax), Math.abs(bz - az))) + 1; for (let i = 0; i <= st; i++) mark(Math.floor(ax + (bx - ax) * i / st), Math.floor(az + (bz - az) * i / st), a, b); };
+  const P = new V3();
+  for (const r of meshRecs) {
+    const m = r.mesh, pos = m.geometry.attributes.position; if (!pos) continue;
+    m.updateWorldMatrix(true, false);
+    const n = pos.count, w = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { P.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld); w[i * 3] = (P.x - x0) / cs; w[i * 3 + 1] = P.y; w[i * 3 + 2] = (P.z - z0) / cs; }
+    const idx = m.geometry.index?.array, tn = idx ? idx.length / 3 : Math.floor(n / 3);
+    for (let t = 0; t < tn; t++) {
+      const a = (idx ? idx[t * 3] : t * 3) * 3, b = (idx ? idx[t * 3 + 1] : t * 3 + 1) * 3, c = (idx ? idx[t * 3 + 2] : t * 3 + 2) * 3;
+      const ax = w[a], az = w[a + 2], bx = w[b], bz = w[b + 2], cx = w[c], cz = w[c + 2];
+      const ylo = Math.min(w[a + 1], w[b + 1], w[c + 1]), yhi = Math.max(w[a + 1], w[b + 1], w[c + 1]);
+      line(ax, az, bx, bz, ylo, yhi); line(bx, bz, cx, cz, ylo, yhi); line(cx, cz, ax, az, ylo, yhi);   // walls seen edge-on
+      const det = (bx - ax) * (cz - az) - (cx - ax) * (bz - az);
+      if (Math.abs(det) < 0.5) continue;
+      const mx0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), mx1 = Math.min(nx - 1, Math.ceil(Math.max(ax, bx, cx)));
+      const mz0 = Math.max(0, Math.floor(Math.min(az, bz, cz))), mz1 = Math.min(nz - 1, Math.ceil(Math.max(az, bz, cz)));
+      for (let iz = mz0; iz <= mz1; iz++) for (let ix = mx0; ix <= mx1; ix++) {
+        const px = ix + 0.5, pz = iz + 0.5;
+        const u = ((bx - px) * (cz - pz) - (cx - px) * (bz - pz)) / det, v = ((cx - px) * (az - pz) - (ax - px) * (cz - pz)) / det;
+        if (u >= 0 && v >= 0 && u + v <= 1) mark(ix, iz, ylo, yhi);
+      }
     }
   }
-  for (let i = pts.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [pts[i], pts[j]] = [pts[j], pts[i]]; }
-  return pts.slice(0, n);
+  BLK = { x0, z0, cs, nx, nz, lo, hi, r: Math.ceil(CLEAR / cs) };
+}
+let towerFeet = [];
+function blockedAt(x, z, y) {
+  for (const [tx, tz] of towerFeet) if ((x - tx) ** 2 + (z - tz) ** 2 < 0.75 * 0.75) return true;
+  if (!BLK) return false;
+  const { x0, z0, cs, nx, nz, lo, hi, r } = BLK, cx = Math.floor((x - x0) / cs), cz = Math.floor((z - z0) / cs);
+  if (cx < -r || cz < -r || cx >= nx + r || cz >= nz + r) return false;
+  for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+    if (dx * dx + dz * dz > r * r + 1) continue;
+    const ix = cx + dx, iz = cz + dz; if (ix < 0 || iz < 0 || ix >= nx || iz >= nz) continue;
+    const k = iz * nx + ix; if (hi[k] > y + 0.3 && lo[k] < y + 2.2) return true;
+  }
+  return false;
+}
+
+/* ---- crowd areas ---- */
+const zoneDims = g => g.shape === 'circle' ? [g.size, g.size] : [g.size, g.depth];
+const zoneArea = g => g.shape === 'circle' ? Math.PI * (g.size / 2) ** 2 * (1 - g.hole * g.hole) : g.size * g.depth;
+function zoneHas(g, lx, lz) {
+  if (g.shape === 'circle') { const r = Math.hypot(lx, lz), R = g.size / 2; return r <= R && r >= R * g.hole; }
+  return Math.abs(lx) <= g.size / 2 && Math.abs(lz) <= g.depth / 2;
+}
+function inZone(g, x, z) {
+  const th = deg(g.rot[1]), c = Math.cos(th), s = Math.sin(th), dx = x - g.pos[0], dz = z - g.pos[2];
+  return zoneHas(g, dx * c - dz * s, dx * s + dz * c);
+}
+function relayoutZone(rt, g) {
+  rt.Q.setFromAxisAngle(UPY, deg(g.rot[1])); rt.M.compose(_gp.fromArray(g.pos), rt.Q, ONE);
+  const [w, d] = zoneDims(g);
+  rt.pickM = new THREE.Matrix4().multiplyMatrices(rt.M, _gm.compose(_v.set(0, 0.9, 0), _gq.identity(), _s.set(w, 1.8, d)));
+  rt.pick.matrix.copy(rt.pickM); rt.pick.matrixWorldNeedsUpdate = true; rt.pick.updateMatrixWorld();
+  rt.center = new V3().fromArray(g.pos); rt.upW = new V3(0, 1, 0); rt.fx = [];
+  const pts = [], y = 0.05, seg = (ax, az, bx, bz) => pts.push(ax, y, az, bx, y, bz);
+  if (g.shape === 'circle') {
+    for (const R of g.hole > 0.01 ? [w / 2, w / 2 * g.hole] : [w / 2]) for (let i = 0, N = 72; i < N; i++) { const a = i / N * Math.PI * 2, b = (i + 1) / N * Math.PI * 2; seg(Math.sin(a) * R, Math.cos(a) * R, Math.sin(b) * R, Math.cos(b) * R); }
+  } else {
+    const hw = w / 2, hd = d / 2;
+    seg(-hw, -hd, hw, -hd); seg(hw, -hd, hw, hd); seg(hw, hd, -hw, hd); seg(-hw, hd, -hw, -hd);
+    seg(-hw * 0.12, -hd - 0.4, 0, -hd); seg(hw * 0.12, -hd - 0.4, 0, -hd);   // small notch marks the front edge
+  }
+  rt.outline.geometry.dispose(); rt.outline.geometry = new THREE.BufferGeometry();
+  rt.outline.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  rt.outline.matrix.copy(rt.M); rt.outline.matrixWorldNeedsUpdate = true;
+  crowdDirty = true;
+  if (g.id === selGid) updateSelBox();
+}
+const seedOf = id => { let h = 2166136261; for (const ch of id) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); return h >>> 0; };
+// People sit on a jittered staggered grid in the area's own frame, so the pattern moves with the area. Spots on the
+// stage, in a truss tower or inside an earlier area are skipped: moving an area over the stage clears those people.
+function zonePoints(g, prev, dens, out) {
+  const sp = 1 / Math.sqrt(dens), r = rng(seedOf(g.id)), [w, d] = zoneDims(g), hw = w / 2, hd = d / 2;
+  const th = deg(g.rot[1]), c = Math.cos(th), s = Math.sin(th), y = g.pos[1];
+  const sx = 0, sz = (F.front + F.back) / 2;
+  let cand = 0, blocked = 0, n = 0, row = 0;
+  for (let lz = -hd + sp * 0.48; lz < hd; lz += sp * 0.96, row++) {
+    for (let lx = -hw + sp * (row % 2 ? 0.78 : 0.26); lx < hw; lx += sp * 1.04) {
+      const px = lx + (r() - 0.5) * sp * 0.6, pz = lz + (r() - 0.5) * sp * 0.5, ry = r(), r0 = r(), r1 = r(), r2 = r(), r3 = r();
+      if (!zoneHas(g, px, pz)) continue;
+      cand++;
+      const wx = g.pos[0] + px * c + pz * s, wz = g.pos[2] - px * s + pz * c;
+      if (blockedAt(wx, wz, y) || prev.some(p => inZone(p, wx, wz))) { blocked++; continue; }
+      const face = g.face === 'center' ? Math.atan2(g.pos[0] - wx, g.pos[2] - wz) : g.face === 'forward' ? Math.atan2(-s, -c) : Math.atan2(sx - wx, sz - wz);
+      out.push(wx, y, wz, face + (ry - 0.5) * 0.5, r0, 0.9 + r1 * 0.2, r2, r3);
+      n++;
+    }
+  }
+  return { n, cand, blocked };
 }
 function buildCrowd() {
+  crowdDirty = false;
   if (crowdMesh) { scene.remove(crowdMesh); crowdMesh.geometry.dispose(); crowdMesh = null; }
-  if (!S.crowd.on) return;
-  const pts = crowdLayout(S.crowd.count, S.crowd.depth), n = pts.length, r = rng(7);
-  const g = new THREE.InstancedBufferGeometry();
-  g.setIndex(PERSON.index);
-  for (const k of ['position', 'normal', 'aPart']) g.setAttribute(k, PERSON.attributes[k]);
-  const off = new Float32Array(n * 4), rnd = new Float32Array(n * 4), tz = F.front - 6;
-  pts.forEach(([x, z], i) => {
-    off.set([x, 0, z, Math.atan2(-x, tz - z) + (r() - 0.5) * 0.5], i * 4);
-    rnd.set([r(), 0.9 + r() * 0.2, r(), r()], i * 4);
-  });
-  g.setAttribute('aOff', new THREE.InstancedBufferAttribute(off, 4)); g.setAttribute('aRnd', new THREE.InstancedBufferAttribute(rnd, 4));
-  g.instanceCount = n;
-  crowdMesh = new THREE.Mesh(g, crowdMat); crowdMesh.frustumCulled = false; scene.add(crowdMesh);
+  F.crowdBox = null;
+  const zones = (S.groups || []).filter(g => g.type === 'crowd' && g.on);
+  for (const rt of RT.values()) if (rt.g.type === 'crowd') { rt.people = 0; rt.blocked = 0; rt.capped = false; }
+  if (S.crowd.on && zones.length) {
+    towerFeet = S.truss.on ? trussSegs().filter(([a, b]) => a.y < 0.5 && Math.abs(a.x - b.x) < 0.01 && Math.abs(a.z - b.z) < 0.01).map(([a]) => [a.x, a.z]) : [];
+    const est = zones.reduce((a, g) => a + zoneArea(g) * g.density, 0), f = Math.min(1, MAX_PEOPLE / Math.max(est, 1));
+    const data = [], prev = [];
+    for (const g of zones) {
+      const st = zonePoints(g, prev, g.density * f, data), rt = RT.get(g.id);
+      if (rt) { rt.people = st.n; rt.blocked = st.cand ? st.blocked / st.cand : 0; rt.capped = f < 1; }
+      prev.push(g);
+    }
+    const n = data.length / 8;
+    if (n) {
+      const g = new THREE.InstancedBufferGeometry();
+      g.setIndex(PERSON.index);
+      for (const k of ['position', 'normal', 'aPart']) g.setAttribute(k, PERSON.attributes[k]);
+      const off = new Float32Array(n * 4), rnd = new Float32Array(n * 4), cb = { x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity };
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < 4; j++) { off[i * 4 + j] = data[i * 8 + j]; rnd[i * 4 + j] = data[i * 8 + 4 + j]; }
+        const x = data[i * 8], z = data[i * 8 + 2];
+        if (x < cb.x0) cb.x0 = x; if (x > cb.x1) cb.x1 = x; if (z < cb.z0) cb.z0 = z; if (z > cb.z1) cb.z1 = z;
+      }
+      g.setAttribute('aOff', new THREE.InstancedBufferAttribute(off, 4)); g.setAttribute('aRnd', new THREE.InstancedBufferAttribute(rnd, 4));
+      g.instanceCount = n;
+      crowdMesh = new THREE.Mesh(g, crowdMat); crowdMesh.frustumCulled = false; scene.add(crowdMesh);
+      F.crowdBox = cb;
+    }
+  }
+  refreshCrowdInfo();
 }
 
 /* ================= media (per channel) ================= */
@@ -2068,7 +2300,7 @@ const ICON = {
 };
 let toastT = 0;
 function toast(msg, ms = 3400) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms); }
-const fmt = (v, f) => f === 'x' ? v.toFixed(2) + '×' : f === 'p' ? Math.round(v * 100) + '%' : f === 'i' ? String(Math.round(v)) : f === 'deg' ? (Math.round(v * 10) / 10) + '°' : f === 'm' ? v.toFixed(1) + ' m' : f === 's' ? v.toFixed(1) + ' s' : v.toFixed(2);
+const fmt = (v, f) => f === 'dens' ? v.toFixed(1) + ' /m²' : f === 'x' ? v.toFixed(2) + '×' : f === 'p' ? Math.round(v * 100) + '%' : f === 'i' ? String(Math.round(v)) : f === 'deg' ? (Math.round(v * 10) / 10) + '°' : f === 'm' ? v.toFixed(1) + ' m' : f === 's' ? v.toFixed(1) + ' s' : v.toFixed(2);
 function syncNode(n) {
   const v = getK(n.dataset.k);
   if (n.classList.contains('chips')) { for (const b of n.querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === String(v)); }
@@ -2118,9 +2350,9 @@ function changed(k) {
   const [grp, key] = k.split('.');
   if (grp === 'stage') applyStage(key);
   else if (grp === 'led') applyLed();
-  else if (grp === 'truss') { buildTruss(); refreshAnchors(); relayoutAll(); }
+  else if (grp === 'truss') { buildTruss(); refreshAnchors(); relayoutAll(); crowdDirty = true; }
   else if (grp === 'fog') applyFog();
-  else if (grp === 'crowd') { if (['on', 'count', 'depth'].includes(key)) buildCrowd(); if (key === 'depth') { refreshAnchors(); relayoutAll(); } applyCrowd(); }
+  else if (grp === 'crowd') { if (key === 'on') { buildCrowd(); syncSelection(); } applyCrowd(); }
   else if (grp === 'view') applyView();
   else if (grp === 'glass') applyGlass();
   if (key === 'on') syncAll();
@@ -2179,9 +2411,11 @@ function bindUI() {
 /* ---- fixture list and editor ---- */
 const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/></svg>';
 const EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><path d="M4 20L20 4"/></svg>';
-const TYPE_TITLE = { beam: 'Beam array', laser: 'Laser array', pyro: 'Pyro array', light: 'Light mesh' };
+const TYPE_TITLE = { beam: 'Beam array', laser: 'Laser array', pyro: 'Pyro array', light: 'Light mesh', area: 'Area light', crowd: 'Crowd area' };
 function groupInfo(g) {
   const n = fixtureCount(g);
+  if (g.type === 'crowd') return `${g.shape === 'circle' ? 'Circle' : 'Rect'} · ${(RT.get(g.id)?.people ?? 0).toLocaleString()} people`;
+  if (g.type === 'area') return `Area · ${n} panel${n === 1 ? '' : 's'}`;
   if (g.type === 'beam') return `Beams · ${n}`;
   if (g.type === 'laser') return `Lasers · ${n}×${g.beams}`;
   if (g.type === 'pyro') return `${KIND_NAME[g.kind]} · ${n}`;
@@ -2193,7 +2427,20 @@ function renderGroupList() {
   list.innerHTML = gs.length ? gs.map(g => {
     const dot = g.type === 'pyro' && g.cmode === 'natural' ? KIND_COLOR[g.kind] : HEX.test(g.color) ? g.color : '#888';
     return `<div class="grow${g.id === selGid ? ' sel' : ''}${g.on ? '' : ' off'}" data-id="${g.id}" role="button" tabindex="0"><span class="gdot" style="background:${dot}"></span><span class="gnm">${esc(g.name)}</span><small>${groupInfo(g)}</small><button class="ib sm geye" aria-label="${g.on ? 'Turn off' : 'Turn on'} ${esc(g.name)}" title="${g.on ? 'Turn off' : 'Turn on'}">${g.on ? EYE : EYE_OFF}</button></div>`;
-  }).join('') : '<div class="empty">Nothing yet. Add beams, lasers, pyro or a light mesh.</div>';
+  }).join('') : '<div class="empty">Nothing yet. Add beams, lasers, pyro, lights or a crowd.</div>';
+}
+function crowdInfoText(g) {
+  const rt = RT.get(g.id); if (!rt) return '';
+  if (!S.crowd.on) return 'The crowd is turned off in Crowd below.';
+  if (!g.on) return 'This area is hidden.';
+  const pct = Math.round(rt.blocked * 100);
+  return `${rt.people.toLocaleString()} people on ${Math.round(zoneArea(g)).toLocaleString()} m².` +
+    (pct >= 1 ? ` ${pct}% of the spots are on the stage, a truss tower or an earlier crowd area, so nobody stands there.` : '') +
+    (rt.capped ? ` All areas together are capped at ${MAX_PEOPLE.toLocaleString()} people, so density is reduced.` : '');
+}
+function refreshCrowdInfo() {
+  for (const row of $$('#gList .grow')) { const rt = RT.get(row.dataset.id); if (rt?.g.type === 'crowd') row.querySelector('small').textContent = groupInfo(rt.g); }
+  const g = selGroup(); if (g?.type === 'crowd') $('#gCrowdInfo').textContent = crowdInfoText(g);
 }
 function renderGroupEditor() {
   const ed = $('#gEd'), g = selGroup();
@@ -2201,17 +2448,23 @@ function renderGroupEditor() {
   const W = Math.max(S.truss.width, F.w) / 2 + 30;
   const rng = (k, min, max) => $$(`#gEd input[type=range][data-g="${k}"]`).forEach(n => { n.min = min; n.max = max; });
   rng('pos.0', -W.toFixed(0), W.toFixed(0)); rng('pos.1', -2, Math.max(30, Math.ceil(F.h * 2.5))); rng('pos.2', Math.floor(F.back - 30), Math.ceil(F.front + 80));
-  rng('count', 1, g.type === 'beam' ? 48 : g.type === 'pyro' ? 24 : 16);
+  rng('count', 1, g.type === 'beam' ? 48 : g.type === 'pyro' ? 24 : g.type === 'area' ? 8 : 16);
   syncGroupEditor();
 }
 function syncGroupEditor() {
   const g = selGroup(), ed = $('#gEd'); if (!g || ed.hidden) return;
   ed.className = `sec type-${g.type}`;
-  for (const el of $$('#gEd [data-for],#gEd [data-lay],#gEd [data-pp],#gEd [data-lp]')) {
-    const ok = a => !el.dataset[a] || el.dataset[a].split(' ').includes(a === 'for' ? g.type : a === 'lay' ? g.layout : g.preset);
-    el.hidden = !(ok('for') && ok('lay') && ok('pp') && ok('lp'));
+  for (const el of $$('#gEd [data-for],#gEd [data-lay],#gEd [data-pp],#gEd [data-lp],#gEd [data-sh]')) {
+    const ok = a => !el.dataset[a] || el.dataset[a].split(' ').includes(a === 'for' ? g.type : a === 'lay' ? g.layout : a === 'sh' ? g.shape : g.preset);
+    el.hidden = !(ok('for') && ok('lay') && ok('pp') && ok('lp') && ok('sh'));
   }
-  $('#gCountLbl').textContent = { beam: 'Fixtures', laser: 'Emitters', pyro: 'Units' }[g.type] || 'Count';
+  $('#gCountLbl').textContent = { beam: 'Fixtures', laser: 'Emitters', pyro: 'Units', area: 'Panels' }[g.type] || 'Count';
+  $('#gZoneSizeLbl').textContent = g.shape === 'circle' ? 'Diameter' : 'Width';
+  if (g.type === 'crowd') $('#gCrowdInfo').textContent = crowdInfoText(g);
+  if (g.type === 'area') {
+    const rt = RT.get(g.id), n = fixtureCount(g), lit = rt?.alights?.length ?? 0;
+    $('#gAreaInfo').textContent = !g.on ? 'This light is off.' : lit < n ? `${lit} of ${n} panels cast light: the scene holds at most ${MAX_AREA} area lights. The rest still glow.` : 'Lights the stage, its materials and the crowd, and shows in reflections.';
+  }
   $('#gSizeLbl').textContent = g.layout === 'circle' ? 'Diameter' : g.layout === 'column' ? 'Height' : 'Length';
   $('#gIntLbl').textContent = g.type === 'light' ? 'Glow' : 'Intensity';
   $('#gEdType').textContent = TYPE_TITLE[g.type];
@@ -2239,7 +2492,8 @@ function groupChanged(g, key) {
   const r = key.split('.')[0];
   if (BUILD_KEYS.has(r)) { buildGroup(g); syncSelection(); if (r === 'layout') setGizmoMode(tc.mode); }
   else if (LAYOUT_KEYS.has(r)) { relayoutGroup(g); if (r === 'pos' || r === 'rot') syncProxy(); }
-  if (['name', 'color', 'cmode', 'on', 'count', 'rows', 'beams', 'layout', 'kind'].includes(r)) renderGroupList();
+  if (['name', 'color', 'cmode', 'on', 'count', 'rows', 'beams', 'layout', 'kind', 'shape'].includes(r)) renderGroupList();
+  if (r === 'shape') { syncGroupEditor(); setGizmoMode(tc.mode); }
   save();
 }
 function bindGroupUI() {
@@ -2248,6 +2502,13 @@ function bindGroupUI() {
     const apply = v => {
       const g = selGroup(); if (!g) return;
       if (k === 'anchor') { placeGroup(g, v); buildGroup(g); syncSelection(); setGizmoMode(tc.mode); renderGroupList(); save(); return; }
+      if (g.type === 'crowd' && k === 'depth') {
+        // a deeper crowd grows away from the stage: keep the front row where it is
+        const dd = (v - g.depth) / 2, th = deg(g.rot[1]), dx = dd * Math.sin(th), dz = dd * Math.cos(th);
+        g.pos[0] = +(g.pos[0] + dx).toFixed(3); g.pos[2] = +(g.pos[2] + dz).toFixed(3);
+        if (g.anchorAt) { g.anchorAt[0] = +(g.anchorAt[0] + dx).toFixed(3); g.anchorAt[2] = +(g.anchorAt[2] + dz).toFixed(3); }
+        syncProxy(); $$('#gEd [data-g^="pos."]').forEach(syncGNode);
+      }
       setPath(g, k, v); groupChanged(g, k);
       $$(`#gEd [data-g="${k}"]`).forEach(x => { if (x !== n) syncGNode(x); });
       if (n.type === 'range') syncGNode(n);
@@ -2273,6 +2534,8 @@ function bindGroupUI() {
   $('#addLaser').onclick = () => addGroup('laser');
   $('#addPyro').onclick = () => addGroup('pyro');
   $('#addLight').onclick = () => addGroup('light');
+  $('#addArea').onclick = () => addGroup('area');
+  $('#addCrowd').onclick = () => addGroup('crowd');
   $('#fireAll').onclick = fireAllPyro;
   $('#gFire').onclick = () => { const g = selGroup(); if (firePyro(g)) toast(`Fired ${g.name}`); };
   $('#gPick').onclick = () => { const g = selGroup(); if (g) setLightPick(lightPick === g.id ? null : g.id); };
@@ -2286,7 +2549,7 @@ function bindGroupUI() {
   $('#gDone').onclick = () => selectGroup(null);
   $('#gMode').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) setGizmoMode(b.dataset.v); });
   $('#gFlip').onclick = () => { const g = selGroup(); if (!g) return; g.rot[2] = g.rot[2] > 90 || g.rot[2] < -90 ? 0 : 180; relayoutGroup(g); syncProxy(); syncGroupEditor(); save(); };
-  $('#gZero').onclick = () => { const g = selGroup(); if (!g) return; g.rot = [0, 0, g.rot[2] > 90 || g.rot[2] < -90 ? 180 : 0]; relayoutGroup(g); syncProxy(); syncGroupEditor(); save(); };
+  $('#gZero').onclick = () => { const g = selGroup(); if (!g) return; g.rot = g.type === 'area' ? [0, g.rot[1], 0] : [0, 0, g.rot[2] > 90 || g.rot[2] < -90 ? 180 : 0]; relayoutGroup(g); syncProxy(); syncGroupEditor(); save(); };
 }
 function setTab(name) { $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === name)); $$('.pane').forEach(p => p.classList.toggle('on', p.dataset.pane === name)); }
 function setRole(i, role) {
@@ -2449,7 +2712,7 @@ renderer.domElement.addEventListener('pointerup', e => {
   const r = renderer.domElement.getBoundingClientRect();
   ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
-  const picks = lightPick ? [] : [...RT.values()].filter(rt => rt.g.on && rt.pick).map(rt => rt.pick);
+  const picks = lightPick ? [] : [...RT.values()].filter(rt => rt.g.on && rt.pick && (rt.g.type !== 'crowd' || S.crowd.on)).map(rt => rt.pick);
   const hit = raycaster.intersectObjects([...meshRecs.map(m => m.mesh), ...picks], false)[0];
   if (lightPick) {
     const g = (S.groups || []).find(x => x.id === lightPick), rec = hit && meshRecs.find(m => m.mesh === hit.object);
@@ -2488,11 +2751,11 @@ let tween = null;
 function camPreset(name) {
   const cz = (F.front + F.back) / 2, H = Math.max(F.h, 4), V = (x, y, z) => new V3(x, y, z);
   switch (name) {
-    case 'front': return [V(0, F.deckH + 4.2, Math.max(F.front + H * 2.2 + 8, S.crowd.on ? F.front + S.crowd.depth + 7 : 0)), V(0, H * 0.48, cz)];
+    case 'front': { const cb = S.crowd.on && F.crowdBox; return [V(0, F.deckH + 4.2, Math.max(F.front + H * 2.2 + 8, cb ? Math.min(cb.z1 + 7, F.front + 70) : 0)), V(0, H * 0.48, cz)]; }
     case 'wide': return [V(-F.w * 0.85 - 8, H * 1.3 + 5, F.front + H * 2.6 + 16), V(0, H * 0.35, cz + 3)];
     case 'side': return [V(F.w * 0.5 + H * 1.6 + 8, H * 0.6 + 2, F.front + 4), V(0, H * 0.45, cz)];
     case 'top': return [V(0.01, H * 3 + 30, F.front + 9), V(0, 0, F.front + 4)];
-    case 'crowd': return [V(2.4, 1.85, F.front + 2.2 + Math.min(S.crowd.depth * 0.55, 16)), V(0, H * 0.55, cz)];
+    case 'crowd': { const cb = F.crowdBox, z0 = cb ? Math.max(cb.z0, F.front + 1) : F.front + 2.2, depth = cb ? cb.z1 - z0 : 24; return [V(2.4, 1.85, z0 + clamp(depth * 0.55, 3, 16)), V(0, H * 0.55, cz)]; }
     case 'stage': return [V(0, F.deckH + 1.7, F.front - 2.5), V(0, 3, F.front + 25)];
   }
   return null;
@@ -2596,6 +2859,7 @@ function tick() {
   for (const ch of Object.values(CH)) ch.color.lerp(ch.target, 1 - Math.exp(-dt * 6));
   updateLedLights();
   updateGroups(t, dt);
+  if (crowdDirty) buildCrowd();
   if (S.view.liveEnv && envTick++ % (renderScale <= 0.625 ? 12 : 5) === 0) captureEnv();
   composer.render(dt);
   if ((tc.object || selBox.visible) && !document.body.classList.contains('clean')) { renderer.autoClear = false; renderer.clearDepth(); renderer.render(overlay, camera); renderer.autoClear = true; }
@@ -2628,5 +2892,5 @@ async function init() {
     catch (e) { busyDone(); toast(`Couldn't load ${sceneUrl}: ${e.message}`, 8000); }
   }
 }
-if (new URLSearchParams(location.search).has('debug')) window.__dbg = { S, CH, F, camera, controls, composer, fogPass, bloomPass, goCam, meshRecs: () => meshRecs, THREE, openScene, buildSceneJson, writeZip, readZip, RT, tc, proxy, selectGroup, selGroup, setGizmoMode, addGroup, fireAllPyro, addToLight, setLightPick, glassMat, envRT, captureEnv, matRecs: () => matRecs, setLook, selectMat, buildLook, applyLookParams, setRole };
+if (new URLSearchParams(location.search).has('debug')) window.__dbg = { S, CH, F, camera, controls, composer, fogPass, bloomPass, goCam, meshRecs: () => meshRecs, THREE, openScene, buildSceneJson, writeZip, readZip, RT, tc, proxy, selectGroup, selGroup, setGizmoMode, addGroup, fireAllPyro, addToLight, setLightPick, glassMat, envRT, captureEnv, buildCrowd, blockedAt, crowdMesh: () => crowdMesh, crowdU, inZone, matRecs: () => matRecs, setLook, selectMat, buildLook, applyLookParams, setRole };
 init();

@@ -1,6 +1,6 @@
 {
   "name": "led-stage-preview",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "description": "Browser previz for LED stage visuals: GLB stages, Main/Live LED feeds, beams, lasers, truss, volumetric fog and a cheering crowd. Saves whole scenes as .LED files.",
   "type": "module",
