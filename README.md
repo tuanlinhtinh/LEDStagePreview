@@ -123,6 +123,8 @@ The *Crowd* section under the fixtures sets how every area looks: cheer, jump, b
 
 **Live reflections** (*Look*, on by default). A small cube camera re-captures the stage a few times a second, so metal, glass and the floor reflect your LED content, beams and light meshes. Turn it off on slow GPUs.
 
+**Glare control.** Bloom only spreads the light *above* its threshold and turns itself down as more of the frame gets bright (an LED wall showing white, beams aimed into the camera, a chrome deck), the way a camera's exposure would, so the picture never washes out to white. Extreme highlights roll off before bloom, the reflection capture is limited so one hot spot can't light every glossy surface, and beams, lasers, lens glows and pyro fade when the camera is right inside them. *Look → Bloom* still sets the overall amount.
+
 ### Keyboard
 
 | Key | Action |

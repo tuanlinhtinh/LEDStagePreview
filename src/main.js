@@ -19,6 +19,15 @@ import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 
 const V3 = THREE.Vector3;
+// Area lights (the LED spill and custom panels) shine far brighter than their emitters look on screen, so they can
+// light the stage. Their mirror reflection must not inherit that: scale only the specular part so a glossy floor
+// reflects an LED wall at about the brightness the wall itself shows. Live reflections supply the actual image.
+{
+  const line = 'reflectedLight.directSpecular += lightColor * fresnel * LTC_Evaluate( normal, viewDir, position, mInv, rectCoords );';
+  const chunk = THREE.ShaderChunk.lights_physical_pars_fragment;
+  if (chunk.includes(line)) THREE.ShaderChunk.lights_physical_pars_fragment = chunk.replace(line, line.replace(');', ') * 0.075;'));
+  else console.warn('LED Stage Preview: area-light specular patch not applied');
+}
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -237,6 +246,7 @@ void main(){
   float n2 = texture(uNoise, vW * 0.17 - uWind * uTime * 1.7).r;
   float dust = mix(1.0, (n * 0.7 + n2 * 0.5) * 1.55, uNoiseAmt);
   float k = f * f * along * dust * vI * uHaze * 0.32;
+  k *= smoothstep(0.6, 4.0, length(cameraPosition - vW));   // inside or right next to a beam: fade the nearby cone wall
   if (k < 0.0004) discard;
   gl_FragColor = vec4(vC * k, 1.0);
 }`;
@@ -249,9 +259,10 @@ void main(){
   vec3 p = aPos + aDir * 0.06;
   float f = max(dot(aDir, normalize(cameraPosition - p)), 0.0);
   vec4 mv = viewMatrix * vec4(p, 1.0);
+  float near = smoothstep(0.5, 3.0, length(mv.xyz));
   mv.xyz += normalize(-mv.xyz) * 0.3;
   mv.xy += position.xy * uSize * (0.45 + 1.8 * pow(f, 5.0));
-  vUv = position.xy; vC = aColor; vI = aInt * (0.35 + 2.6 * pow(f, 8.0));
+  vUv = position.xy; vC = aColor; vI = aInt * (0.35 + 1.9 * pow(f, 8.0)) * near;
   gl_Position = projectionMatrix * mv;
 }`;
 const GLOW_FRAG = `
@@ -307,6 +318,7 @@ void main(){
   float dust = mix(1.0, n * 1.8, uNoiseAmt * 0.8);
   float fade = (1.0 - vA * 0.55) * smoothstep(0.0, 0.004, vA);
   float k = (core * 2.4 + glow) * vE * uHaze * dust * fade;
+  k *= smoothstep(0.25, 2.0, length(cameraPosition - vW));  // a laser passing right by the camera
   if (k < 0.002) discard;
   gl_FragColor = vec4(vC * k, 1.0);
 }`;
@@ -434,7 +446,11 @@ float lin(float d){ return -perspectiveDepthToViewZ(d, uNear, uFar); }
 void main(){
   vec4 sc = texture2D(tScene, vUv);
   if (any(isnan(sc)) || any(isinf(sc))) sc = vec4(0.0, 0.0, 0.0, 1.0);
-  sc.rgb = min(sc.rgb, vec3(64.0));
+  // Highlights above 3 roll off smoothly toward 9 (hue kept), so a few extreme pixels (a mirror-like sparkle, a flash
+  // up close) can't feed bloom enough energy to wash out the whole frame.
+  float lum = dot(sc.rgb, vec3(0.2126, 0.7152, 0.0722));
+  if (lum > 3.0) sc.rgb *= (3.0 + (lum - 3.0) / (1.0 + (lum - 3.0) / 6.0)) / lum;
+  sc.rgb = min(sc.rgb, vec3(16.0));
   if (uOn < 0.5) { gl_FragColor = sc; return; }
   float zc = lin(texture2D(tDepth, vUv).x);
   vec2 p = vUv * uHalf - 0.5; vec2 i0 = floor(p); vec2 f = p - i0;
@@ -580,6 +596,9 @@ void main(){
   mv = viewMatrix * vec4(wp, 1.0);
 #endif
   if (on < 0.5) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
+#if KIND != 3
+  vA *= smoothstep(0.4, 2.5, length(cameraPosition - vW));   // camera inside the flame or spray
+#endif
   gl_Position = projectionMatrix * mv;
 }`;
 const PYRO_FRAG = `
@@ -652,7 +671,44 @@ composer.renderTarget2.dispose();
 composer.renderTarget2 = makeRT();
 composer.writeBuffer = composer.renderTarget1; composer.readBuffer = composer.renderTarget2;
 const fogPass = new FogPass();
-const bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.5, 0.45, 0.82);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.5, 0.35, 0.8);
+// Stock UnrealBloom passes the whole value of every pixel above the threshold into a very wide blur, so any large area
+// just past white (an LED wall showing white, a chrome deck reflecting it) turns into a veil over the entire frame.
+// Only the energy above the threshold blooms here, with a soft knee: highlights keep their halos, big bright areas don't.
+const BLOOM_GAIN = 1.3;
+bloomPass.materialHighPassFilter.fragmentShader = `
+uniform sampler2D tDiffuse; uniform float luminosityThreshold;
+varying vec2 vUv;
+void main(){
+  vec3 c = texture2D(tDiffuse, vUv).rgb;
+  float b = max(c.r, max(c.g, c.b));
+  float t = luminosityThreshold, knee = t * 0.5;
+  float s = clamp(b - t + knee, 0.0, 2.0 * knee); s = s * s / (4.0 * knee + 1e-4);
+  gl_FragColor = vec4(c * (max(s, b - t) / max(b, 1e-4)), 1.0);
+}`;
+bloomPass.materialHighPassFilter.needsUpdate = true;
+// Adaptive bloom, like a camera's auto exposure for glare: the smallest bloom level already holds the frame's blurred
+// bright energy, so the final mix samples it and turns bloom down as more of the frame is bright. All on the GPU in
+// the same frame: no readback, no lag, so a sudden flash never gets a frame of full-screen glare.
+{
+  const cm = bloomPass.compositeMaterial;
+  Object.assign(cm.uniforms, { uAdaptE0: { value: 0.04 }, uAdaptK: { value: 7 } });
+  cm.fragmentShader = cm.fragmentShader
+    .replace('uniform float bloomStrength;', 'uniform float bloomStrength, uAdaptE0, uAdaptK;')
+    .replace('void main() {\n\t\t\t\t\tgl_FragColor = bloomStrength * (', `float bloomEnergy() {
+  float e = 0.0;
+  for (int y = 0; y < 4; y++) for (int x = 0; x < 6; x++) {
+    vec3 c = texture2D(blurTexture5, (vec2(float(x), float(y)) + 0.5) / vec2(6.0, 4.0)).rgb;
+    e += max(c.r, max(c.g, c.b));
+  }
+  return e / 24.0;
+}
+void main() {
+  float adapt = 1.0 / (1.0 + max(bloomEnergy() - uAdaptE0, 0.0) * uAdaptK);
+  gl_FragColor = adapt * bloomStrength * (`);
+  if (!cm.fragmentShader.includes('bloomEnergy()')) console.warn('LED Stage Preview: adaptive bloom patch not applied');
+  cm.needsUpdate = true;
+}
 composer.addPass(new RenderPass(scene, camera));
 composer.addPass(fogPass);
 composer.addPass(bloomPass);
@@ -695,8 +751,26 @@ floor.rotation.x = -Math.PI / 2; scene.add(floor);
 // a small cube camera re-captures the stage (LED screens, beams, light meshes) a few times a second and that
 // capture becomes the environment for metal, glass and the floor.
 const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xdfe9f2, metalness: 0, roughness: 0.04, transmission: 0.92, thickness: 0.08, ior: 1.5, side: THREE.DoubleSide, envMapIntensity: 1.2 });
+const envRaw = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType, generateMipmaps: false });
 const envRT = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType, generateMipmaps: false });
-const envCam = new THREE.CubeCamera(0.3, 400, envRT);
+const envCam = new THREE.CubeCamera(0.3, 400, envRaw);
+// The raw capture is copied through a limiter before it becomes the environment. Without it, one hot texel (a
+// specular sparkle, a glow right next to the capture point, an out-of-range value) is blurred into every reflection
+// and every glossy or metal surface lights up at once.
+const envClampScene = new THREE.Scene();
+envClampScene.add(new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.ShaderMaterial({
+  uniforms: { tCube: { value: envRaw.texture } }, side: THREE.BackSide, depthTest: false, depthWrite: false,
+  vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform samplerCube tCube; varying vec3 vDir;
+void main(){
+  vec3 c = textureCube(tCube, normalize(vDir)).rgb;
+  if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0);
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  if (l > 2.0) c *= (2.0 + (l - 2.0) / (1.0 + (l - 2.0) / 3.0)) / l;
+  gl_FragColor = vec4(min(c, vec3(8.0)), 1.0);
+}`
+})));
+const envClampCam = new THREE.CubeCamera(0.1, 10, envRT);
 let envTick = 0;
 function setEnvMode() {
   const env = S.view.liveEnv ? envRT.texture : staticEnv;
@@ -711,6 +785,7 @@ function captureEnv() {
   for (const rt of RT.values()) hide(rt.pmesh);
   envCam.update(renderer, scene);
   for (const o of hidden) o.visible = true;
+  envClampCam.update(renderer, envClampScene);
   envRT.texture.needsPMREMUpdate = true;
 }
 const pyroLights = [0, 1, 2, 3].map(() => { const l = new THREE.PointLight(0xff7a2a, 0, 32, 2); scene.add(l); return l; });
@@ -1490,8 +1565,8 @@ function updateGroups(t, dt) {
       if (rt.level > 0.002) {
         const fl = g.kind === 'flame', amt = rt.level * dim;
         _c.set(fl ? 0xff7a2a : 0xffc35a);
-        if (li < pyroLights.length) { const Lp = pyroLights[li++]; Lp.color.copy(_c); Lp.intensity = amt * (fl ? 900 : 220) * (0.4 + g.height * 0.12); Lp.position.copy(rt.center).addScaledVector(rt.upW, g.height * 0.45); }
-        pyroGlow.add(_c.multiplyScalar(amt * (fl ? 0.5 : 0.18)));
+        if (li < pyroLights.length) { const Lp = pyroLights[li++]; Lp.color.copy(_c); Lp.intensity = Math.min(amt, 1.5) * (fl ? 600 : 160) * Math.min(0.4 + g.height * 0.12, 1.6); Lp.position.copy(rt.center).addScaledVector(rt.upW, g.height * 0.45); }
+        pyroGlow.add(_c.multiplyScalar(Math.min(amt, 1.5) * (fl ? 0.5 : 0.18)));
       }
     }
   }
@@ -2341,7 +2416,7 @@ function applyGlass() { const G = S.glass; glassMat.color.set(G.tint); glassMat.
 function applyView() {
   const v = S.view;
   if (staticEnv && (scene.environment === staticEnv) === v.liveEnv) setEnvMode();
-  bloomPass.strength = v.bloom; renderer.toneMappingExposure = v.exposure; controls.autoRotate = v.autoRotate;
+  bloomPass.strength = v.bloom * BLOOM_GAIN; renderer.toneMappingExposure = v.exposure; controls.autoRotate = v.autoRotate;
   const target = v.quality === 'low' ? 0.6 : v.quality === 'high' ? 1 : null;
   if (target !== null && target !== renderScale) { renderScale = target; resize(); }
 }
